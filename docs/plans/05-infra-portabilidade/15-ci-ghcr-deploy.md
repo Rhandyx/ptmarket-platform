@@ -1,0 +1,38 @@
+# 15 — Imagens para `ghcr.io` (GitHub Actions) e deploy `pull && up -d` (épico: 05-infra-portabilidade)
+
+**Agente:** infra-ops · **Modelo:** opus · **Depende de:** 01, 13, 14 · **Paralelo com:** 16, Rust
+
+## Objetivo
+Uma etiqueta `v*` (ou um clique) constrói e publica as imagens no registo privado da conta **pessoal** do owner; no VPS, um script aplica as migrations e troca os contentores, com rollback.
+
+## Pode alterar
+- `.github/workflows/images.yml`, `infra/scripts/{push-images.sh,deploy.sh}`, `infra/scripts/tests/deploy-test.sh`, `docs/runbooks/deploy.md` (criar) · `docs/CUSTOS.md`
+
+## Não tocar
+- Remotes do git e definições do repositório — nunca adicionar remotes; `git remote -v` antes de qualquer push (só a conta pessoal).
+- Tokens: nenhum PAT, chave ou URL de repositório em ficheiros; nunca ler `~/.config/gh`, `.env` nem `~/.docker/config.json`.
+
+## Contexto exato (documento do owner §3, spec 12 §3 "Cadeia de fornecimento"; não ler specs)
+```
+Workflow: on: workflow_dispatch + push de tags v*. NUNCA em cada push nem em pull_request(_target) (minutos gratuitos limitados; os testes continuam locais: "sem CI pago"). permissions: contents: read, packages: write (mais nada). Só o GITHUB_TOKEN; zero segredos novos. Actions fixadas pelo SHA completo. Cache de build. amd64.
+ Nome: ghcr.io/<dono do repositório em minúsculas, do contexto do Actions>/ptmarket-{api,worker,web,migrate,postgres}; etiqueta = SHA do commit; o resumo do job imprime os digests (vão para o release.env). Pacotes privados. Atestação de proveniência ligada.
+push-images.sh: alternativa local (buildx + push) com as mesmas etiquetas, para quando não houver minutos.
+deploy.sh <release.env novo> [--dry-run], corrido no VPS:
+ 1. check-migration-compat (cartão 01) na imagem migrate → falha = não avança.
+ 2. docker compose pull (por digest).   3. backup-dump (cartão 11) → falha = não avança.
+ 4. migrate: sqlx migrate run como migrator, direto ao Postgres; depois event-triggers.sql (superuser). Se o bootstrap da caixa negra mudou: PARA e pede o passo manual de superuser (duas pessoas; infra/README).
+ 5. up -d por ordem worker → api → web → edge, esperando /health/ready a cada passo (o Caddy retém pedidos até 15 s durante a troca e a API acaba os pedidos em curso: cartões 02 e 04).
+ 6. Falha em 5 → volta ao release.env anterior (guardado). O schema NÃO volta atrás: regra expand & contract.
+ 7. No fim: verify-audit e uma linha de log com os digests. Nunca imprime variáveis de ambiente.
+No VPS, o `docker login ghcr.io` é feito pelo owner com um token só de leitura de pacotes (ele escreve-o lá).
+```
+
+## Feito quando
+- [ ] O workflow passa num validador (ex.: `actionlint` em contentor) e não usa nenhuma action por etiqueta móvel; `docs/runbooks/deploy.md` tem os passos, o que o owner faz uma vez (token de leitura no VPS, pacotes privados) e os limites gratuitos a vigiar.
+- [ ] Teste novo `deploy-test.sh` (stack local do cartão 14, imagens `local`): deploy feliz → `ready`, com 0 respostas 5xx num ciclo de pedidos ao edge; imagem da API avariada de propósito → rollback automático e o serviço continua a responder; migration com `DROP COLUMN` sem cabeçalho → pára no passo 1 sem tocar na BD; `--dry-run` só imprime o plano.
+
+## Prova (um comando)
+`infra/scripts/tests/deploy-test.sh` → esperado: `OK: deploy rollback compat dry-run zero-5xx`.
+
+## Re-provar (funcionalidades já aprovadas que partilham este código)
+- `infra/scripts/tests/check-migration-compat-test.sh` (01) e `infra/scripts/tests/compose-prod-lint.sh` (14).
