@@ -12,3 +12,4 @@ paths:
 - `CHECK` para invariantes (preços ≥ 0, qty > 0, estados em lista fechada).
 - Toda a FK tem índice. `ON DELETE` explícito.
 - Testar: `sqlx migrate run` numa BD limpa + rollback mental documentado no topo da migration.
+- Expand & contract (épico 05/01): migrations > 0040 só aditivas; DROP/RENAME/SET NOT NULL/ALTER TYPE/REVOKE exigem na 1.ª linha `-- contract: <o que sai>; expandido em <NNNN>; sem uso desde <commit>`, numa release posterior ao expand; nunca em `product_price_history`. Runbook `docs/runbooks/migrations-expand-contract.md`; verificar com `infra/scripts/check-migration-compat.sh migrations`.
