@@ -275,3 +275,10 @@ nunca apaga linhas. Fonte: DGT — CAOP 2025.
 - O índice `products_search_idx` é de expressão sobre `public.f_unaccent(...)`, marcada IMMUTABLE mas dependente do ficheiro `unaccent.rules` da extensão. **Depois de cada upgrade do PostgreSQL ou da extensão `unaccent`**: `REINDEX INDEX CONCURRENTLY public.products_search_idx;` (senão o índice pode ficar inconsistente em silêncio).
 - A função `portal_search_product_ids` é DEFINER do papel `ptmarket_search` (NOLOGIN, sem membros além do ADMIN do migrator). Não dar este papel a ninguém.
 - O Rust limita o texto (200 carateres, 8 termos) e corre a chamada com `statement_timeout` de 2 s; a rota tem rate-limit por IP (cartão 04/05).
+
+## Dados de demonstração da montra (cartão 04/13)
+Só dev, nunca em staging nem em produção. `infra/scripts/dev-seed-montra.sql` cria 6 lojas, 42 produtos (40 publicados), 49 variantes, 7 patrocínios, 12 categorias, 3 entidades e o canal `demo-camara` (tudo com slug `demo-`; usa o canal nacional PT se existir, senão cria `demo-portal`). Recusa correr sem `-v confirm_dev=yes`; é idempotente.
+- Seed (o host não tem psql): `docker exec -i ptmarket-dev-postgres-1 psql "postgres://ptmarket_migrator:dev_migrator@127.0.0.1:5432/ptmarket" -v confirm_dev=yes -f - < infra/scripts/dev-seed-montra.sql`
+- Remove: o mesmo com `-v mode=remove`. Como `product_price_history` não se apaga (ON DELETE RESTRICT), as lojas `demo-` ficam desativadas e os produtos despublicados (o script avisa); as views do portal ficam sem registos `demo-` e um novo seed reativa-os.
+- Host em dev: canal nacional = o `custom_domain` do tenant nacional PT (`demo-portal.localhost` se foi o seed a criá-lo); canal da Câmara = `demo-camara.localhost` (só as lojas com patrocínio `active` e vigente da Câmara: 3 lojas, 21 produtos).
+- Utilizadores e papéis não são criados aqui (o `sponsor_admin` de dev cria-se pela via suportada). Os testes automáticos não dependem destes dados.
