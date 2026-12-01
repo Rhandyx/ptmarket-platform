@@ -3,6 +3,11 @@
 > Nova conversa: o owner escreve **"começa aqui"**. Lê este ficheiro primeiro, depois só o que a próxima tarefa pede.
 > Mantido pelo supervisor (sessão principal, Opus). Secções recentes no topo. Máx. ~40 linhas: o histórico está no git.
 
+## Retomar aqui (fim de 01/12/2026)
+- **Em curso no `agy` (por commitar, NÃO meus):** cartões 11 (home, categorias, listagem, pesquisa: `frontend-web/src/app/(montra)/…`, apaga `src/app/page.tsx`) e 12 (ficha de produto, loja, entidade). Quando o owner avisar: auditoria (12 tem o helper JSON-LD) + prova em browser com a API de dev (dados `demo-*`), depois commit só dos ficheiros deles.
+- **Épico 05:** 01 commitado (`9d8a713`). Próximos sem tocar em `frontend-web/`: 02 (Caddy), 04 (SIGTERM), 09 (Postgres produção), 12 (worker drain-check). Os Rust (04 → 05 → 06 → 18 → 07) em fila única.
+- **Stack de prova:** binário e chaves em scratchpad de sessão (perdem-se): gerar de novo como em `docs/ESTADO.md` 27/11 (`api.env`/`web.env`, cert autoassinado, edge :3101). Contas de dev: `infra/scripts/dev-seed-staff.sql` (password/PHC novos se se perderem; `sponsor.*` já têm TOTP: sem o segredo, repor com uma conta nova `enrollN`).
+
 ## 01/12/2026 — Épico 04: 05, 08 e 13 commitados · épico 05 (infra) pedido ao arquiteto · PARADO a pedido do owner (alinhar antes de continuar)
 - **Commitados:** 13 (`5a4008d`, seed da montra), 05 (`00b9221`, `/api/v1/catalog/*` + `StaffMe.totp_enrolled`), 08 (`68dab1c`, ativação do TOTP; prova em browser Chromium 1440 claro com JS e WebKit 375 escuro sem JS). Auditorias sem Crítico/Alto. **Próximo do 04:** 06 → 09; 10 → 11 ∥ 12.
 - **Épico 05 infra** (fonte: `docs/INFRA_PORTABILIDADE.md`, do owner): cartões em `docs/plans/05-infra-portabilidade/`; respostas do owner (01/12) no `00-INDICE.md`: CDN `cdn.ptmarket.pt` direta (08 removido; 18 Rust URL da CDN, 19 CSP pelo agy), Redis fail-closed, backups na Hetzner Storage Box (14/30/12), `ghcr.io` privado com build no Mac, VPS LigaHosting, staging temporário. Podem arrancar: 01, 02, 04, 09, 12.
