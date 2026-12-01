@@ -14,6 +14,8 @@ export type StaffMe = components["schemas"]["StaffMe"];
 export type StaffRole = components["schemas"]["Role"];
 type StaffLoginResponse = components["schemas"]["StaffLoginResponse"];
 type SessionStatus = components["schemas"]["SessionStatus"];
+export type TotpEnrollment = components["schemas"]["TotpEnrollResponse"];
+export type TotpConfirmation = components["schemas"]["TotpConfirmResponse"];
 
 type HeaderSource = { get(name: string): string | null };
 
@@ -291,6 +293,54 @@ export async function staffVerifyMfa(deps: StaffDeps, code: string): Promise<Sta
     }),
   );
   return r.ok ? { ok: true, value: null } : r;
+}
+
+/**
+ * POST /api/v1/staff/mfa/totp/enroll (sem corpo). Sem sessão: `forbidden` sem chamar a API.
+ * O segredo só vai para o chamador (mostrado uma vez); nunca para logs nem mensagens.
+ */
+export async function staffTotpEnroll(deps: StaffDeps): Promise<StaffResult<TotpEnrollment>> {
+  const m = await mutationHeaders(deps);
+  if (!m.ok) return m;
+  const token = m.value.headers["X-CSRF-Token"];
+  if (!m.value.session.authenticated || !token) return { ok: false, kind: "forbidden" };
+  const r = await run(deps, (api) =>
+    api.POST("/api/v1/staff/mfa/totp/enroll", {
+      params: { header: { "X-CSRF-Token": token } },
+      headers: m.value.headers,
+    }),
+  );
+  if (!r.ok) return r;
+  const d = r.value.data.data;
+  if (!d || typeof d.otpauth_uri !== "string" || typeof d.secret_base32 !== "string" || !d.secret_base32) {
+    return { ok: false, kind: "unavailable" };
+  }
+  return { ok: true, value: { otpauth_uri: d.otpauth_uri, secret_base32: d.secret_base32 } };
+}
+
+/**
+ * POST /api/v1/staff/mfa/totp/confirm. Copia a sessão rodada (Set-Cookie). Sem sessão: `forbidden`
+ * sem chamar a API. Os códigos de recuperação só vão para o chamador (mostrados uma vez).
+ */
+export async function staffTotpConfirm(deps: StaffDeps, code: string): Promise<StaffResult<TotpConfirmation>> {
+  const m = await mutationHeaders(deps);
+  if (!m.ok) return m;
+  const token = m.value.headers["X-CSRF-Token"];
+  if (!m.value.session.authenticated || !token) return { ok: false, kind: "forbidden" };
+  const r = await run(deps, (api) =>
+    api.POST("/api/v1/staff/mfa/totp/confirm", {
+      params: { header: { "X-CSRF-Token": token } },
+      body: { code },
+      headers: m.value.headers,
+    }),
+  );
+  if (!r.ok) return r;
+  const codes: unknown = r.value.data.data?.recovery_codes;
+  if (!Array.isArray(codes) || codes.length === 0 || !codes.every((c) => typeof c === "string" && c !== "")) {
+    // O TOTP já ficou ativo: sem códigos legíveis não há como os mostrar (o chamador decide).
+    return { ok: false, kind: "unavailable" };
+  }
+  return { ok: true, value: { recovery_codes: codes as string[] } };
 }
 
 /** POST /api/v1/auth/logout. Sem sessão: sucesso (idempotente). */

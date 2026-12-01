@@ -50,7 +50,7 @@ const SESSION_ANON: Route = { status: 200, body: { authenticated: false, actor_t
 const SESSION_ADMIN: Route = { status: 200, body: { authenticated: true, actor_type: "admin", csrf_token: "csrf-1" } };
 const ME = (mfa_verified: boolean): Route => ({
   status: 200,
-  body: { id: "u1", full_name: "Ana Lopes", mfa_verified, roles: [{ role: "sponsor_admin", sponsor_entity_id: "e1" }] },
+  body: { id: "u1", full_name: "Ana Lopes", mfa_verified, totp_enrolled: true, roles: [{ role: "sponsor_admin", sponsor_entity_id: "e1" }] },
 });
 
 let calls: Request[] = [];

@@ -36,6 +36,12 @@ export function proxy(request: NextRequest): NextResponse {
     "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
   );
   response.headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  // Painel: sessões, chave TOTP e códigos de recuperação. Nunca em cache (páginas e Server Actions).
+  const path = request.nextUrl.pathname;
+  if (path === "/painel" || path.startsWith("/painel/")) {
+    response.headers.set("Cache-Control", "private, no-cache, no-store, max-age=0, must-revalidate");
+    response.headers.set("Pragma", "no-cache");
+  }
   return response;
 }
 

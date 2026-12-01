@@ -197,3 +197,63 @@ describe("staffVerifyMfa / staffMe / staffLogout", () => {
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ name: "__Host-ptm_admin", value: "", maxAge: 0 }));
   });
 });
+
+describe("staffTotpEnroll / staffTotpConfirm", () => {
+  const ENROLL = { otpauth_uri: "otpauth://totp/PT%20Market:ana?secret=JBSWY3DPEHPK3PXP", secret_base32: "JBSWY3DPEHPK3PXP" };
+  const CODES = Array.from({ length: 10 }, (_, i) => `rc-${i}-abcd`);
+
+  it("enroll: CSRF + Origin, sem corpo; 409 → conflict; sem sessão não chama a API", async () => {
+    const ok = fakeApi({ "GET /api/v1/auth/session": SESSION_ADMIN, "POST /api/v1/staff/mfa/totp/enroll": { status: 200, body: ENROLL } });
+    expect(await staff.staffTotpEnroll(deps(ok.fetch).deps)).toEqual({ ok: true, value: ENROLL });
+    expect(ok.calls[0]!.headers.get("x-csrf-token")).toBeNull();
+    expect(ok.calls[1]!.headers.get("x-csrf-token")).toBe("csrf-1");
+    expect(ok.calls[1]!.headers.get("origin")).toBe("https://admin.ptmarket.pt");
+    expect(await ok.calls[1]!.clone().text()).toBe("");
+
+    const c = fakeApi({ "GET /api/v1/auth/session": SESSION_ADMIN, "POST /api/v1/staff/mfa/totp/enroll": { status: 409 } });
+    expect(await staff.staffTotpEnroll(deps(c.fetch).deps)).toEqual({ ok: false, kind: "conflict" });
+
+    const a = fakeApi({ "GET /api/v1/auth/session": SESSION_ANON });
+    expect(await staff.staffTotpEnroll(deps(a.fetch).deps)).toEqual({ ok: false, kind: "forbidden" });
+    expect(a.calls).toHaveLength(1);
+  });
+
+  it("enroll: resposta sem segredo → unavailable", async () => {
+    const b = fakeApi({
+      "GET /api/v1/auth/session": SESSION_ADMIN,
+      "POST /api/v1/staff/mfa/totp/enroll": { status: 200, body: { otpauth_uri: "otpauth://x", secret_base32: "" } },
+    });
+    expect(await staff.staffTotpEnroll(deps(b.fetch).deps)).toEqual({ ok: false, kind: "unavailable" });
+  });
+
+  it("confirm: CSRF + corpo {code}, Set-Cookie rodado copiado, devolve os 10 códigos", async () => {
+    const ok = fakeApi({
+      "GET /api/v1/auth/session": SESSION_ADMIN,
+      "POST /api/v1/staff/mfa/totp/confirm": { status: 200, body: { recovery_codes: CODES }, headers: [["set-cookie", ADMIN_COOKIE]] },
+    });
+    const { deps: d, set } = deps(ok.fetch);
+    expect(await staff.staffTotpConfirm(d, "123456")).toEqual({ ok: true, value: { recovery_codes: CODES } });
+    expect(ok.calls[1]!.headers.get("x-csrf-token")).toBe("csrf-1");
+    expect(await ok.calls[1]!.clone().json()).toEqual({ code: "123456" });
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ name: "__Host-ptm_admin", value: "tok_ABC-123" }));
+  });
+
+  it("confirm: 401, 409, 429 com Retry-After; sem sessão não chama a API", async () => {
+    const mk = (r: Route) =>
+      deps(fakeApi({ "GET /api/v1/auth/session": SESSION_ADMIN, "POST /api/v1/staff/mfa/totp/confirm": r }).fetch).deps;
+    expect(await staff.staffTotpConfirm(mk({ status: 401 }), "000000")).toEqual({
+      ok: false,
+      kind: "unauthorized",
+      captchaRequired: false,
+    });
+    expect(await staff.staffTotpConfirm(mk({ status: 409 }), "000000")).toEqual({ ok: false, kind: "conflict" });
+    expect(await staff.staffTotpConfirm(mk({ status: 429, headers: [["retry-after", "90"]] }), "000000")).toEqual({
+      ok: false,
+      kind: "rate_limited",
+      retryAfterSeconds: 90,
+    });
+    const a = fakeApi({ "GET /api/v1/auth/session": SESSION_ANON });
+    expect(await staff.staffTotpConfirm(deps(a.fetch).deps, "123456")).toEqual({ ok: false, kind: "forbidden" });
+    expect(a.calls).toHaveLength(1);
+  });
+});

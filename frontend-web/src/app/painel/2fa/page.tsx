@@ -12,6 +12,8 @@ export default async function MfaPage() {
   const s = await loadStaff({ requireMfa: false });
   if (s.kind === "unavailable") return <Unavailable retry="/painel/2fa" />;
   if (s.me.mfa_verified) redirect("/painel");
+  // Sem TOTP ativo não há código para pedir: primeiro a ativação.
+  if (!s.me.totp_enrolled) redirect("/painel/2fa/ativar");
 
   return (
     <div className={`${styles.page} ${styles.auth}`}>
