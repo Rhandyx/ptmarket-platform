@@ -78,6 +78,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/catalog/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Categorias do catálogo (árvore plana, por `sort_order`), com `has_products` neste canal. */
+        get: operations["categories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/products": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Produtos visíveis neste canal, mais recentes primeiro. Com `q`: pesquisa pelo título (sem
+         *     acentos), sem outros filtros (v1).
+         */
+        get: operations["products"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/products/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Página de produto. Inexistente, não publicado ou de loja invisível neste canal: o mesmo 404. */
+        get: operations["product"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lojas visíveis neste canal, por nome. */
+        get: operations["stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/catalog/stores/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ficha pública da loja (identificação e contacto do comerciante). */
+        get: operations["store"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/geo/districts": {
         parameters: {
             query?: never;
@@ -625,6 +713,40 @@ export interface components {
             valid_from?: string | null;
             valid_to?: string | null;
         };
+        /** @description Selo de uma entidade patrocinadora (ordem fixa: municipality → parish → association). */
+        Badge: {
+            kind: components["schemas"]["BadgeKind"];
+            /** @description Chave pública do logótipo no storage. */
+            logo_key?: string | null;
+            name: string;
+            slug: string;
+        };
+        /**
+         * @description `sponsor_entities.kind`.
+         * @enum {string}
+         */
+        BadgeKind: "municipality" | "parish" | "association";
+        /** @description Imagem do cartão. */
+        CardImage: {
+            card: string;
+            thumb: string;
+        };
+        /** @description Categoria na árvore plana (por `sort_order`). */
+        Category: {
+            /** @description Há produto visível neste canal nesta categoria ou numa descendente. */
+            has_products: boolean;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: uuid */
+            parent_id?: string | null;
+            slug: string;
+        };
+        /** @description Categoria (slug + nome). */
+        CategoryRef: {
+            name: string;
+            slug: string;
+        };
         /** @description Opções da cerimónia (para `navigator.credentials.create/get`) e o id a devolver no `finish`. */
         CeremonyOptions: {
             ceremony_id: string;
@@ -773,6 +895,79 @@ export interface components {
             is_default: boolean;
             plan_code: string;
             tiers: components["schemas"]["PlanTierView"][];
+        };
+        /** @description Página de produto. */
+        Product: {
+            attributes: Record<string, never>;
+            /** @description Da categoria de topo até à do produto (inclusive); vazio sem categoria. */
+            breadcrumb: components["schemas"]["CategoryRef"][];
+            category?: components["schemas"]["CategoryRef"] | null;
+            /** @description Até 20 000 caracteres. */
+            description: string;
+            /** Format: uuid */
+            id: string;
+            image?: components["schemas"]["CardImage"] | null;
+            images: components["schemas"]["ProductImage"][];
+            in_stock: boolean;
+            is_perishable: boolean;
+            /** Format: int64 */
+            previous_lowest_cents?: number | null;
+            /** Format: int64 */
+            price_from_cents: number;
+            store: components["schemas"]["StoreCard"];
+            title: string;
+            /** @description Por preço e id. */
+            variants: components["schemas"]["Variant"][];
+            /** Format: int64 */
+            variants_count: number;
+            vat_exempt_art53: boolean;
+            /** Format: int32 */
+            vat_rate_bps: number;
+        };
+        /** @description Cartão de produto (listas e pesquisa). */
+        ProductCard: {
+            /** Format: uuid */
+            id: string;
+            image?: components["schemas"]["CardImage"] | null;
+            in_stock: boolean;
+            /**
+             * Format: int64
+             * @description Omnibus: preço mais baixo dos 30 dias antes da redução, em cêntimos (só com 1 variante).
+             */
+            previous_lowest_cents?: number | null;
+            /**
+             * Format: int64
+             * @description Preço mais baixo das variantes ativas, em cêntimos (IVA incluído).
+             */
+            price_from_cents: number;
+            store: components["schemas"]["ProductStore"];
+            title: string;
+            /** Format: int64 */
+            variants_count: number;
+            vat_exempt_art53: boolean;
+            /**
+             * Format: int32
+             * @description IVA efetivo em bps (0 com art. 53.º).
+             */
+            vat_rate_bps: number;
+        };
+        /** @description Imagem da página de produto. */
+        ProductImage: {
+            card: string;
+            full: string;
+            thumb: string;
+        };
+        /** @description Página de produtos. */
+        ProductList: {
+            items: components["schemas"]["ProductCard"][];
+            /** @description Cursor da página seguinte; `null` no fim. */
+            next_cursor?: string | null;
+        };
+        /** @description Loja num cartão de produto. */
+        ProductStore: {
+            badges: components["schemas"]["Badge"][];
+            name: string;
+            slug: string;
         };
         /**
          * @description Alteração do perfil: só os campos presentes mudam. `phone`/`nif` = `""` apagam o valor.
@@ -924,10 +1119,54 @@ export interface components {
             mfa_verified: boolean;
             /** @description Todos os papéis do utilizador, com o âmbito (loja, tenant ou entidade). */
             roles: components["schemas"]["RoleGrant"][];
+            /**
+             * @description A conta já tem o TOTP ativo (`users.totp_enabled`): `false` → o painel manda para a
+             *     ativação em vez de pedir o código.
+             */
+            totp_enrolled: boolean;
         };
         Status: {
             status: string;
         };
+        /** @description Loja numa lista (e na página de produto). */
+        StoreCard: {
+            badges: components["schemas"]["Badge"][];
+            /** @description Loja em férias. */
+            is_vacation_mode: boolean;
+            name: string;
+            shipping_scope: components["schemas"]["StoreShippingScope"];
+            slug: string;
+        };
+        /** @description Página de lojas. */
+        StoreList: {
+            items: components["schemas"]["StoreCard"][];
+            /** @description Cursor da página seguinte; `null` no fim. */
+            next_cursor?: string | null;
+        };
+        /**
+         * @description Ficha pública da loja: `StoreCard` + identificação e contacto do comerciante (exibição
+         *     obrigatória: DSA art. 30.º, DL 7/2004 art. 10.º).
+         */
+        StoreProfile: components["schemas"]["StoreCard"] & {
+            /** @description Morada do comerciante. */
+            address: Record<string, never>;
+            business_hours: Record<string, never>;
+            email: string;
+            legal_name: string;
+            nif: string;
+            phone?: string | null;
+            supports_click_collect: boolean;
+            supports_local_courier: boolean;
+            supports_national_shipping: boolean;
+            vacation_message?: string | null;
+            /** @description Isenta de IVA (art. 53.º CIVA): os preços têm IVA 0%. */
+            vat_exempt_art53: boolean;
+        };
+        /**
+         * @description Âmbito de envio da loja (não esconde a loja: só limita o checkout).
+         * @enum {string}
+         */
+        StoreShippingScope: "national" | "local_only" | "pickup_only";
         /**
          * @description Pedido/patrocínio da loja visto pelo lojista (sem dados pessoais: nem `requested_by` nem
          *     `decided_by`). Datas em RFC 3339 UTC.
@@ -1018,6 +1257,24 @@ export interface components {
         TotpEnrollResponse: {
             otpauth_uri: string;
             secret_base32: string;
+        };
+        /** @description Variante ativa. */
+        Variant: {
+            attributes: Record<string, never>;
+            ean?: string | null;
+            /** Format: uuid */
+            id: string;
+            in_stock: boolean;
+            /**
+             * Format: int64
+             * @description Omnibus da variante, em cêntimos.
+             */
+            previous_lowest_cents?: number | null;
+            /**
+             * Format: int64
+             * @description PVP em cêntimos (IVA incluído).
+             */
+            price_cents: number;
         };
     };
     responses: never;
@@ -1196,6 +1453,257 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SessionStatus"];
                 };
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    categories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Categorias */
+            200: {
+                headers: {
+                    /** @description public, max-age=60 */
+                    "Cache-Control"?: string;
+                    /** @description Host (a resposta depende do canal) */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Category"][];
+                };
+            };
+            /** @description Host desconhecido ou tenant inativo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Demasiados hosts desconhecidos deste cliente */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    products: {
+        parameters: {
+            query?: {
+                /** @description Slug da categoria (inclui as descendentes); [a-z0-9-], até 64 */
+                category?: string;
+                /** @description Slug da loja; [a-z0-9-], até 64 */
+                store?: string;
+                /** @description Slug da entidade patrocinadora; [a-z0-9-], até 64 */
+                entity?: string;
+                /** @description Pesquisa (1 a 200 caracteres); não se combina com os filtros */
+                q?: string;
+                /** @description `next_cursor` da página anterior */
+                cursor?: string;
+                /** @description 1..48 (por omissão 24) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Página de produtos */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductList"];
+                };
+            };
+            /** @description Slug ou cursor com formato inválido */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Host desconhecido, ou categoria/loja inexistente ou sem produtos neste canal */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Parâmetro desconhecido, limit, cursor ou q inválidos, ou q com filtros */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Demasiadas pesquisas (60 por minuto); repetir depois de `Retry-After` segundos */
+            429: {
+                headers: {
+                    /** @description Segundos até poder repetir */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível (também o travão da pesquisa sem Redis) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    product: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id do produto */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Produto */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Product"];
+                };
+            };
+            /** @description Produto não encontrado neste canal (ou Host desconhecido) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    stores: {
+        parameters: {
+            query?: {
+                /** @description Só lojas com selo desta entidade; [a-z0-9-], até 64 */
+                entity?: string;
+                /** @description `next_cursor` da página anterior */
+                cursor?: string;
+                /** @description 1..48 (por omissão 24) */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Página de lojas */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoreList"];
+                };
+            };
+            /** @description Slug ou cursor com formato inválido */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Host desconhecido ou tenant inativo */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Parâmetro desconhecido, limit ou cursor inválidos */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    store: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Slug da loja; [a-z0-9-], até 64 */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ficha da loja */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoreProfile"];
+                };
+            };
+            /** @description Slug com formato inválido */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Loja não encontrada neste canal (ou Host desconhecido) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Serviço temporariamente indisponível */
             503: {
@@ -1937,7 +2445,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Utilizador, papéis e estado do 2FA */
+            /** @description Utilizador, papéis, estado do 2FA da sessão e se a conta tem TOTP ativo */
             200: {
                 headers: {
                     [name: string]: unknown;

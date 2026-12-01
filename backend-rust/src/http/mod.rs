@@ -26,6 +26,7 @@ use tracing::Span;
 use crate::{
     admin,
     audit::AuditClass,
+    catalog,
     http::{
         audit_layer::{AuditLayerState, MakeRequestUuidV7, audited, take_client_request_id},
         client_ip::TrustedProxies,
@@ -98,7 +99,13 @@ pub fn api(
         .route(
             "/api/v1/signup/commission-preview",
             get(sponsors::http::commission_preview),
-        );
+        )
+        // Montra pública (cartão 04/05): catálogo por canal, anónimo, só leitura.
+        .route("/api/v1/catalog/categories", get(catalog::http::categories))
+        .route("/api/v1/catalog/products", get(catalog::http::products))
+        .route("/api/v1/catalog/products/{id}", get(catalog::http::product))
+        .route("/api/v1/catalog/stores", get(catalog::http::stores))
+        .route("/api/v1/catalog/stores/{slug}", get(catalog::http::store));
     let Some(sessions) = sessions else {
         return with_host_resolution(
             Router::new().merge(audited(read_async, audit).layer(Extension(AuditClass::ReadAsync))),

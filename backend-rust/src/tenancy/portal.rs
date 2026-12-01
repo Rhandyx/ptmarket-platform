@@ -173,6 +173,8 @@ pub struct PortalStore {
     pub storefront_dicofre: Option<String>,
     /// Isenta de IVA pelo art. 53.º CIVA: os preços desta loja têm IVA 0%.
     pub vat_exempt_art53: bool,
+    /// Loja em férias (só exibição).
+    pub is_vacation_mode: bool,
     pub badges: Vec<StoreBadge>,
 }
 
@@ -188,6 +190,7 @@ struct StoreRow {
     shipping_scope: String,
     storefront_dicofre: Option<String>,
     vat_exempt_art53: bool,
+    is_vacation_mode: bool,
 }
 
 /// Página de lojas; `next` = cursor `(name, id)` da seguinte (`None` no fim).
@@ -215,6 +218,8 @@ pub struct PortalStoreProfile {
     pub geo_lat: Option<String>,
     pub geo_lng: Option<String>,
     pub business_hours: Value,
+    /// O mesmo que `store.is_vacation_mode` (no JSON sai só uma vez, pelo `store`).
+    #[serde(skip_serializing)]
     pub is_vacation_mode: bool,
     pub vacation_message: Option<String>,
     pub supports_click_collect: bool,
@@ -234,7 +239,6 @@ struct ProfileRow {
     geo_lat: Option<String>,
     geo_lng: Option<String>,
     business_hours: Value,
-    is_vacation_mode: bool,
     vacation_message: Option<String>,
     supports_click_collect: bool,
     supports_local_courier: bool,
@@ -264,7 +268,8 @@ macro_rules! store_select {
                     s.slug::text AS slug, s.legal_name::text AS legal_name, s.nif::text AS nif,
                     s.shipping_scope::text AS shipping_scope,
                     s.storefront_dicofre::text AS storefront_dicofre,
-                    s.vat_exempt_art53::bool AS vat_exempt_art53",
+                    s.vat_exempt_art53::bool AS vat_exempt_art53,
+                    s.is_vacation_mode::bool AS is_vacation_mode",
             $extra,
             "
              FROM portal_stores s ",
@@ -421,7 +426,6 @@ impl PortalReadTx {
                     CASE WHEN s.storefront_address <> '{}'::jsonb OR s.supports_click_collect
                          THEN round(s.geo_lng::numeric, 3)::text END AS geo_lng,
                     s.business_hours::jsonb AS business_hours,
-                    s.is_vacation_mode::bool AS is_vacation_mode,
                     s.vacation_message::text AS vacation_message,
                     s.supports_click_collect::bool AS supports_click_collect,
                     s.supports_local_courier::bool AS supports_local_courier,
@@ -435,6 +439,7 @@ impl PortalReadTx {
         else {
             return Ok(None);
         };
+        let is_vacation_mode = row.store.is_vacation_mode;
         let Some(store) = self.with_badges(vec![row.store]).await?.into_iter().next() else {
             return Ok(None);
         };
@@ -447,7 +452,7 @@ impl PortalReadTx {
             geo_lat: row.geo_lat,
             geo_lng: row.geo_lng,
             business_hours: row.business_hours,
-            is_vacation_mode: row.is_vacation_mode,
+            is_vacation_mode,
             vacation_message: row.vacation_message,
             supports_click_collect: row.supports_click_collect,
             supports_local_courier: row.supports_local_courier,
@@ -489,6 +494,7 @@ impl PortalReadTx {
                     shipping_scope: ShippingScope::parse(&r.shipping_scope)?,
                     storefront_dicofre: r.storefront_dicofre,
                     vat_exempt_art53: r.vat_exempt_art53,
+                    is_vacation_mode: r.is_vacation_mode,
                     badges: Vec::new(),
                 })
             })
@@ -637,6 +643,7 @@ mod tests {
             shipping_scope: ShippingScope::LocalOnly,
             storefront_dicofre: None,
             vat_exempt_art53: false,
+            is_vacation_mode: false,
             badges: vec![StoreBadge {
                 sponsor_entity_id: Uuid::nil(),
                 kind: SponsorKind::Parish,
@@ -652,6 +659,7 @@ mod tests {
             [
                 "badges",
                 "id",
+                "is_vacation_mode",
                 "legal_name",
                 "name",
                 "nif",

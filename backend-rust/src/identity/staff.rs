@@ -155,6 +155,9 @@ pub struct StaffMe {
     pub roles: Vec<RoleGrant>,
     /// A sessão já passou o 2FA.
     pub mfa_verified: bool,
+    /// A conta já tem o TOTP ativo (`users.totp_enabled`): `false` → o painel manda para a
+    /// ativação em vez de pedir o código.
+    pub totp_enrolled: bool,
 }
 
 /// Dados do utilizador de backoffice autenticado (leitura síncrona na caixa negra).
@@ -163,7 +166,7 @@ pub struct StaffMe {
     path = "/api/v1/staff/me",
     tag = "staff",
     responses(
-        (status = 200, description = "Utilizador, papéis e estado do 2FA", body = StaffMe),
+        (status = 200, description = "Utilizador, papéis, estado do 2FA da sessão e se a conta tem TOTP ativo", body = StaffMe),
         (status = 401, description = "Sem sessão de backoffice (num Host de canal, sempre)"),
         (status = 403, description = "Sem papéis"),
         (status = 404, description = "Host desconhecido ou tenant inativo"),
@@ -177,19 +180,23 @@ pub async fn me(
 ) -> Result<Response, AppError> {
     // `users` é global: transação de plataforma com o próprio como ator (RLS `self_select`).
     let mut tx = begin_platform_tx(&st.db_primary, &ctx).await?;
-    let full_name = sqlx::query_scalar!("SELECT full_name FROM users WHERE id = $1", staff.user_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_error)?;
+    let user = sqlx::query!(
+        "SELECT full_name, totp_enabled FROM users WHERE id = $1",
+        staff.user_id
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
     tx.rollback().await?;
-    let Some(full_name) = full_name else {
+    let Some(user) = user else {
         return Err(AppError::Unauthorized);
     };
     let body = StaffMe {
         id: staff.user_id,
-        full_name,
+        full_name: user.full_name,
         roles: staff.roles,
         mfa_verified: staff.mfa_verified,
+        totp_enrolled: user.totp_enabled,
     };
     Ok(no_store(Json(body).into_response()))
 }

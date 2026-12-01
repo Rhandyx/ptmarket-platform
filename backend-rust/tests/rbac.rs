@@ -596,10 +596,16 @@ async fn merchant_scope_idor_owner_and_me(
             "full_name": "Pessoa de Teste",
             "roles": [{"role": "merchant_staff", "tenant_id": n.id, "store_id": l1,
                        "sponsor_entity_id": null}],
-            "mfa_verified": false
+            "mfa_verified": false,
+            "totp_enrolled": false
         })
     );
-    assert!(!me.body.contains("argon2") && !me.body.contains("hash") && !me.body.contains("totp"));
+    assert!(
+        !me.body.contains("argon2")
+            && !me.body.contains("hash")
+            && !me.body.contains("totp_secret")
+            && !me.body.contains("segredo")
+    );
 
     // Merchant na consola → 404 + `superadmin_gate`.
     let w = get(&app, PLATFORM, "/api/v1/superadmin/whoami", &cookie).await?;
@@ -782,6 +788,15 @@ async fn admins_sponsor_super_admin_inactive_and_customer(
         );
         let g = get(&app, PLATFORM, &store_uri, &r.cookie()?).await?;
         assert_eq!(g.status, StatusCode::FORBIDDEN, "{email}");
+        // /staff/me diz se a conta tem TOTP (com TOTP → true; sem → false), nunca o segredo.
+        let me = get(&app, PLATFORM, STAFF_ME, &r.cookie()?).await?;
+        assert_eq!(me.status, StatusCode::OK, "{email}: {}", me.body);
+        assert_eq!(
+            me.json()["totp_enrolled"],
+            json!(email == "totp@x.pt"),
+            "{email}"
+        );
+        assert!(!me.body.contains("segredo-cifrado"), "{email}");
     }
 
     // sponsor_admin: canal → 401 da password errada; plataforma → `mfa_required`, /staff/me com a

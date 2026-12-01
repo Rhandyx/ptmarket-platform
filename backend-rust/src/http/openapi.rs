@@ -2,7 +2,7 @@
 
 use utoipa::OpenApi;
 
-use crate::{admin, http::health, identity, sponsors, tenancy};
+use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -40,7 +40,12 @@ use crate::{admin, http::health, identity, sponsors, tenancy};
         sponsors::http::entity_sponsorships,
         sponsors::http::approve_sponsorship,
         sponsors::http::reject_sponsorship,
-        sponsors::http::revoke_sponsorship
+        sponsors::http::revoke_sponsorship,
+        catalog::http::categories,
+        catalog::http::products,
+        catalog::http::product,
+        catalog::http::stores,
+        catalog::http::store
     ),
     info(title = "PT Market API", version = "0.1.0")
 )]

@@ -704,6 +704,7 @@ mod tests {
             shipping_scope: ShippingScope::National,
             storefront_dicofre: None,
             vat_exempt_art53: art53,
+            is_vacation_mode: false,
             badges: Vec::new(),
         }
     }

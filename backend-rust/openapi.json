@@ -152,6 +152,299 @@
         }
       }
     },
+    "/api/v1/catalog/categories": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Categorias do catálogo (árvore plana, por `sort_order`), com `has_products` neste canal.",
+        "operationId": "categories",
+        "responses": {
+          "200": {
+            "description": "Categorias",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "public, max-age=60"
+              },
+              "Vary": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Host (a resposta depende do canal)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Category"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host desconhecido ou tenant inativo"
+          },
+          "429": {
+            "description": "Demasiados hosts desconhecidos deste cliente"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Produtos visíveis neste canal, mais recentes primeiro. Com `q`: pesquisa pelo título (sem\nacentos), sem outros filtros (v1).",
+        "operationId": "products",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Slug da categoria (inclui as descendentes); [a-z0-9-], até 64",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Slug da loja; [a-z0-9-], até 64",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entity",
+            "in": "query",
+            "description": "Slug da entidade patrocinadora; [a-z0-9-], até 64",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Pesquisa (1 a 200 caracteres); não se combina com os filtros",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` da página anterior",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1..48 (por omissão 24)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de produtos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Slug ou cursor com formato inválido"
+          },
+          "404": {
+            "description": "Host desconhecido, ou categoria/loja inexistente ou sem produtos neste canal"
+          },
+          "422": {
+            "description": "Parâmetro desconhecido, limit, cursor ou q inválidos, ou q com filtros"
+          },
+          "429": {
+            "description": "Demasiadas pesquisas (60 por minuto); repetir depois de `Retry-After` segundos",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Segundos até poder repetir"
+              }
+            }
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível (também o travão da pesquisa sem Redis)"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products/{id}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Página de produto. Inexistente, não publicado ou de loja invisível neste canal: o mesmo 404.",
+        "operationId": "product",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Id do produto",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Produto",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Produto não encontrado neste canal (ou Host desconhecido)"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/stores": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Lojas visíveis neste canal, por nome.",
+        "operationId": "stores",
+        "parameters": [
+          {
+            "name": "entity",
+            "in": "query",
+            "description": "Só lojas com selo desta entidade; [a-z0-9-], até 64",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` da página anterior",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1..48 (por omissão 24)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Página de lojas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Slug ou cursor com formato inválido"
+          },
+          "404": {
+            "description": "Host desconhecido ou tenant inativo"
+          },
+          "422": {
+            "description": "Parâmetro desconhecido, limit ou cursor inválidos"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/stores/{slug}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "Ficha pública da loja (identificação e contacto do comerciante).",
+        "operationId": "store",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "description": "Slug da loja; [a-z0-9-], até 64",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ficha da loja",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreProfile"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Slug com formato inválido"
+          },
+          "404": {
+            "description": "Loja não encontrada neste canal (ou Host desconhecido)"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
     "/api/v1/geo/districts": {
       "get": {
         "tags": [
@@ -859,7 +1152,7 @@
         "operationId": "me",
         "responses": {
           "200": {
-            "description": "Utilizador, papéis e estado do 2FA",
+            "description": "Utilizador, papéis, estado do 2FA da sessão e se a conta tem TOTP ativo",
             "content": {
               "application/json": {
                 "schema": {
@@ -1674,6 +1967,107 @@
         },
         "additionalProperties": false
       },
+      "Badge": {
+        "type": "object",
+        "description": "Selo de uma entidade patrocinadora (ordem fixa: municipality → parish → association).",
+        "required": [
+          "kind",
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/BadgeKind"
+          },
+          "logo_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Chave pública do logótipo no storage."
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "BadgeKind": {
+        "type": "string",
+        "description": "`sponsor_entities.kind`.",
+        "enum": [
+          "municipality",
+          "parish",
+          "association"
+        ]
+      },
+      "CardImage": {
+        "type": "object",
+        "description": "Imagem do cartão.",
+        "required": [
+          "thumb",
+          "card"
+        ],
+        "properties": {
+          "card": {
+            "type": "string"
+          },
+          "thumb": {
+            "type": "string"
+          }
+        }
+      },
+      "Category": {
+        "type": "object",
+        "description": "Categoria na árvore plana (por `sort_order`).",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "has_products"
+        ],
+        "properties": {
+          "has_products": {
+            "type": "boolean",
+            "description": "Há produto visível neste canal nesta categoria ou numa descendente."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "CategoryRef": {
+        "type": "object",
+        "description": "Categoria (slug + nome).",
+        "required": [
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "CeremonyOptions": {
         "type": "object",
         "description": "Opções da cerimónia (para `navigator.credentials.create/get`) e o id a devolver no `finish`.",
@@ -2095,6 +2489,242 @@
           }
         }
       },
+      "Product": {
+        "type": "object",
+        "description": "Página de produto.",
+        "required": [
+          "id",
+          "title",
+          "store",
+          "price_from_cents",
+          "variants_count",
+          "in_stock",
+          "vat_rate_bps",
+          "vat_exempt_art53",
+          "description",
+          "attributes",
+          "is_perishable",
+          "images",
+          "breadcrumb",
+          "variants"
+        ],
+        "properties": {
+          "attributes": {
+            "type": "object"
+          },
+          "breadcrumb": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CategoryRef"
+            },
+            "description": "Da categoria de topo até à do produto (inclusive); vazio sem categoria."
+          },
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CategoryRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "Até 20 000 caracteres."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductImage"
+            }
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "is_perishable": {
+            "type": "boolean"
+          },
+          "previous_lowest_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "price_from_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "store": {
+            "$ref": "#/components/schemas/StoreCard"
+          },
+          "title": {
+            "type": "string"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Variant"
+            },
+            "description": "Por preço e id."
+          },
+          "variants_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vat_exempt_art53": {
+            "type": "boolean"
+          },
+          "vat_rate_bps": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ProductCard": {
+        "type": "object",
+        "description": "Cartão de produto (listas e pesquisa).",
+        "required": [
+          "id",
+          "title",
+          "store",
+          "price_from_cents",
+          "variants_count",
+          "in_stock",
+          "vat_rate_bps",
+          "vat_exempt_art53"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CardImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "previous_lowest_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Omnibus: preço mais baixo dos 30 dias antes da redução, em cêntimos (só com 1 variante)."
+          },
+          "price_from_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Preço mais baixo das variantes ativas, em cêntimos (IVA incluído)."
+          },
+          "store": {
+            "$ref": "#/components/schemas/ProductStore"
+          },
+          "title": {
+            "type": "string"
+          },
+          "variants_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vat_exempt_art53": {
+            "type": "boolean"
+          },
+          "vat_rate_bps": {
+            "type": "integer",
+            "format": "int32",
+            "description": "IVA efetivo em bps (0 com art. 53.º)."
+          }
+        }
+      },
+      "ProductImage": {
+        "type": "object",
+        "description": "Imagem da página de produto.",
+        "required": [
+          "thumb",
+          "card",
+          "full"
+        ],
+        "properties": {
+          "card": {
+            "type": "string"
+          },
+          "full": {
+            "type": "string"
+          },
+          "thumb": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductList": {
+        "type": "object",
+        "description": "Página de produtos.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductCard"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cursor da página seguinte; `null` no fim."
+          }
+        }
+      },
+      "ProductStore": {
+        "type": "object",
+        "description": "Loja num cartão de produto.",
+        "required": [
+          "slug",
+          "name",
+          "badges"
+        ],
+        "properties": {
+          "badges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Badge"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
       "ProfilePatch": {
         "type": "object",
         "description": "Alteração do perfil: só os campos presentes mudam. `phone`/`nif` = `\"\"` apagam o valor.\nEmail e password ficam fora (exigem reautenticação).",
@@ -2451,7 +3081,8 @@
           "id",
           "full_name",
           "roles",
-          "mfa_verified"
+          "mfa_verified",
+          "totp_enrolled"
         ],
         "properties": {
           "full_name": {
@@ -2471,6 +3102,10 @@
               "$ref": "#/components/schemas/RoleGrant"
             },
             "description": "Todos os papéis do utilizador, com o âmbito (loja, tenant ou entidade)."
+          },
+          "totp_enrolled": {
+            "type": "boolean",
+            "description": "A conta já tem o TOTP ativo (`users.totp_enabled`): `false` → o painel manda para a\nativação em vez de pedir o código."
           }
         }
       },
@@ -2484,6 +3119,134 @@
             "type": "string"
           }
         }
+      },
+      "StoreCard": {
+        "type": "object",
+        "description": "Loja numa lista (e na página de produto).",
+        "required": [
+          "slug",
+          "name",
+          "shipping_scope",
+          "is_vacation_mode",
+          "badges"
+        ],
+        "properties": {
+          "badges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Badge"
+            }
+          },
+          "is_vacation_mode": {
+            "type": "boolean",
+            "description": "Loja em férias."
+          },
+          "name": {
+            "type": "string"
+          },
+          "shipping_scope": {
+            "$ref": "#/components/schemas/StoreShippingScope"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StoreList": {
+        "type": "object",
+        "description": "Página de lojas.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreCard"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cursor da página seguinte; `null` no fim."
+          }
+        }
+      },
+      "StoreProfile": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StoreCard"
+          },
+          {
+            "type": "object",
+            "required": [
+              "legal_name",
+              "nif",
+              "email",
+              "address",
+              "business_hours",
+              "supports_click_collect",
+              "supports_local_courier",
+              "supports_national_shipping",
+              "vat_exempt_art53"
+            ],
+            "properties": {
+              "address": {
+                "type": "object",
+                "description": "Morada do comerciante."
+              },
+              "business_hours": {
+                "type": "object"
+              },
+              "email": {
+                "type": "string"
+              },
+              "legal_name": {
+                "type": "string"
+              },
+              "nif": {
+                "type": "string"
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "supports_click_collect": {
+                "type": "boolean"
+              },
+              "supports_local_courier": {
+                "type": "boolean"
+              },
+              "supports_national_shipping": {
+                "type": "boolean"
+              },
+              "vacation_message": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "vat_exempt_art53": {
+                "type": "boolean",
+                "description": "Isenta de IVA (art. 53.º CIVA): os preços têm IVA 0%."
+              }
+            }
+          }
+        ],
+        "description": "Ficha pública da loja: `StoreCard` + identificação e contacto do comerciante (exibição\nobrigatória: DSA art. 30.º, DL 7/2004 art. 10.º)."
+      },
+      "StoreShippingScope": {
+        "type": "string",
+        "description": "Âmbito de envio da loja (não esconde a loja: só limita o checkout).",
+        "enum": [
+          "national",
+          "local_only",
+          "pickup_only"
+        ]
       },
       "StoreSponsorshipItem": {
         "type": "object",
@@ -2765,6 +3528,47 @@
           },
           "secret_base32": {
             "type": "string"
+          }
+        }
+      },
+      "Variant": {
+        "type": "object",
+        "description": "Variante ativa.",
+        "required": [
+          "id",
+          "attributes",
+          "price_cents",
+          "in_stock"
+        ],
+        "properties": {
+          "attributes": {
+            "type": "object"
+          },
+          "ean": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "in_stock": {
+            "type": "boolean"
+          },
+          "previous_lowest_cents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Omnibus da variante, em cêntimos."
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "PVP em cêntimos (IVA incluído)."
           }
         }
       }
