@@ -1,0 +1,11 @@
+.shell {
+  min-block-size: 100%;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.content {
+  max-inline-size: var(--container);
+  margin-inline: auto;
+  padding: var(--space-7) var(--space-gutter);
+}

@@ -1,0 +1,55 @@
+.frame {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  inline-size: 100%;
+  aspect-ratio: var(--sf-image-ratio, 4 / 5);
+  border-radius: calc(var(--sf-card-radius, var(--radius-md)) - var(--space-1));
+  background: var(--color-surface-alt);
+}
+
+.image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+
+.marker {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 100%;
+  padding: clamp(var(--space-3), 3vw, var(--space-5));
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  border-block-start: var(--sf-accent-bar, 0.1875rem) solid var(--brand-accent, var(--color-primary));
+}
+
+.monogram {
+  font-family: var(--font-display);
+  font-size: clamp(1.125rem, 0.9rem + 1vw, 1.75rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: var(--tracking-display);
+  color: var(--color-text-muted);
+}
+
+.markerTitle {
+  display: -webkit-box;
+  overflow: hidden;
+  min-inline-size: 0;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  font-family: var(--sf-title-font, var(--font-display));
+  font-size: clamp(0.875rem, 0.82rem + 0.3vw, 1.125rem);
+  font-weight: var(--sf-title-weight, 600);
+  line-height: var(--leading-snug);
+  letter-spacing: var(--sf-title-tracking, -0.01em);
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}

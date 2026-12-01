@@ -1,0 +1,52 @@
+/*
+ * Templates visuais da montra (bairro | editorial | catalogo).
+ * Sem cores literais nem px proibidos: apenas tokens estruturais sobre tokens.css.
+ */
+
+[data-template] {
+  --sf-grid-cols-desktop: 3;
+  --sf-grid-gap: var(--space-6);
+  --sf-card-padding: var(--space-5);
+  --sf-card-radius: var(--radius-lg);
+  --sf-image-ratio: 4 / 5;
+  --sf-title-font: var(--font-display);
+  --sf-title-weight: 700;
+  --sf-title-tracking: -0.01em;
+  --sf-accent-bar: 0.25rem;
+}
+
+[data-template="bairro"] {
+  --sf-grid-cols-desktop: 3;
+  --sf-grid-gap: var(--space-6);
+  --sf-card-padding: var(--space-5);
+  --sf-card-radius: var(--radius-lg);
+  --sf-image-ratio: 4 / 5;
+  --sf-title-font: var(--font-display);
+  --sf-title-weight: 700;
+  --sf-title-tracking: -0.01em;
+  --sf-accent-bar: 0.25rem;
+}
+
+[data-template="editorial"] {
+  --sf-grid-cols-desktop: 3;
+  --sf-grid-gap: var(--space-7);
+  --sf-card-padding: var(--space-4);
+  --sf-card-radius: var(--radius-md);
+  --sf-image-ratio: 3 / 4;
+  --sf-title-font: var(--font-display);
+  --sf-title-weight: 500;
+  --sf-title-tracking: -0.018em;
+  --sf-accent-bar: 0.125rem;
+}
+
+[data-template="catalogo"] {
+  --sf-grid-cols-desktop: 4;
+  --sf-grid-gap: var(--space-5);
+  --sf-card-padding: var(--space-4);
+  --sf-card-radius: var(--radius-md);
+  --sf-image-ratio: 1 / 1;
+  --sf-title-font: var(--font-display);
+  --sf-title-weight: 600;
+  --sf-title-tracking: -0.01em;
+  --sf-accent-bar: 0.1875rem;
+}

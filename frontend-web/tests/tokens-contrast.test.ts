@@ -45,10 +45,19 @@ const scopes = [":root", '[data-template="bairro"]', '[data-template="editorial"
 const textPairs: [string, string][] = [
   ["--color-text", "--color-bg"],
   ["--color-text", "--color-surface"],
+  ["--color-text", "--color-surface-alt"],
   ["--color-text-muted", "--color-bg"],
   ["--color-text-muted", "--color-surface"],
+  ["--color-text-muted", "--color-surface-alt"],
   ["--color-primary", "--color-bg"],
   ["--color-primary", "--color-surface"],
+  ["--color-primary", "--color-surface-alt"],
+  ["--color-danger", "--color-bg"],
+  ["--color-danger", "--color-surface"],
+  ["--color-danger", "--color-surface-alt"],
+  ["--color-success", "--color-bg"],
+  ["--color-success", "--color-surface"],
+  ["--color-success", "--color-surface-alt"],
   ["--color-on-primary", "--color-primary"],
   ["--color-on-secondary", "--color-secondary"],
 ];
@@ -73,6 +82,7 @@ describe("contraste dos tokens (WCAG AA)", () => {
       it(`${scope} · ${mode}: foco ≥ 3:1 sobre fundo e superfície`, () => {
         expect(ratio(vars("--color-focus"), vars("--color-bg"))).toBeGreaterThanOrEqual(3);
         expect(ratio(vars("--color-focus"), vars("--color-surface"))).toBeGreaterThanOrEqual(3);
+        expect(ratio(vars("--color-focus"), vars("--color-surface-alt"))).toBeGreaterThanOrEqual(3);
       });
     }
   }
