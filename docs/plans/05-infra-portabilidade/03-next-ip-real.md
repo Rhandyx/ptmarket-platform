@@ -1,6 +1,6 @@
 # 03 — Next: reenviar o IP real do cliente à API (épico: 05-infra-portabilidade)
 
-**Agente:** frontend-ui · **Modelo:** opus · **Depende de:** 02 (contrato do cabeçalho) · **Paralelo com:** cartões Rust/BD/infra; **não** com cartões do épico 04 que estejam a mexer em `src/lib/api/`
+**Agente:** agy (Antigravity) — **executor: agy; auditoria e prova: Claude Code** (`security-auditor` + `ux-reviewer`) · **Modelo:** — · **Depende de:** 02 (contrato do cabeçalho) · **Paralelo com:** cartões Rust/BD/infra; **não** com outro trabalho em curso em `src/lib/api/`
 
 ## Objetivo
 Os pedidos do SSR e das Server Actions chegam à API com o IP do visitante, para os travões por IP e a caixa negra deixarem de ver o IP do Next. Fecha a dívida (2) do ESTADO de 27/11.
@@ -9,7 +9,7 @@ Os pedidos do SSR e das Server Actions chegam à API com o IP do visitante, para
 - `frontend-web/src/lib/api/server.ts` (editar) · `frontend-web/src/lib/api/client.test.ts` (editar)
 
 ## Não tocar
-- `frontend-web/src/proxy.ts`, `next.config.ts`, `src/app/**` — épico 04 em curso.
+- `frontend-web/src/proxy.ts` (é o cartão 19), `next.config.ts`, `src/app/**`.
 - `backend-rust/**` — a API já confia em `CF-Connecting-IP` pelo peer; não muda.
 
 ## Contexto exato (não ler specs)
@@ -34,5 +34,5 @@ Dados pessoais (RGPD): o IP não vai para logs nem para mensagens de erro do Nex
 `cd frontend-web && npm run verify` → esperado: verde, com os casos novos.
 
 ## Re-provar (funcionalidades já aprovadas que partilham este código)
-- Painel: login de staff + 2FA (04/07) através do edge — `ux-reviewer`, Chromium e WebKit, com e sem JS; usar um utilizador novo por corrida (o travão de 2FA acumula).
+- Painel: login de staff + 2FA (04/07) através do edge — prova do Claude Code, Chromium e WebKit, com e sem JS; usar um utilizador novo por corrida (o travão de 2FA acumula).
 - Montra (04/10–12), se já existir: uma página pública por `demo-camara.localhost` através do edge.

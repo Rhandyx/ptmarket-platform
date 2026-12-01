@@ -1,6 +1,6 @@
 # 10 — PgBouncer com PAUSE/RESUME sem furar a RLS (épico: 05-infra-portabilidade)
 
-**Agente:** db-architect · **Modelo:** opus · **Depende de:** 09, 08 (vez no compose de dev) · **Paralelo com:** Rust, 11, 12
+**Agente:** db-architect · **Modelo:** opus · **Depende de:** 09, 02 (vez no compose de dev) · **Paralelo com:** Rust, 11, 12
 
 ## Objetivo
 API e worker ligam à BD por um PgBouncer que permite suspender as ligações no cutover (`PAUSE` → trocar o primário → `RESUME`) sem erros para o cliente e sem misturar o contexto de tenant entre pedidos.
@@ -22,7 +22,7 @@ NÃO passam pelo PgBouncer: migrator (migrations, sqlx::test, CLI ptmarket-admin
 Risco n.º 1 (RLS): em modo transaction, qualquer estado de SESSÃO passa para o cliente seguinte. O contexto (app.current_tenant_id, app.actor_*, app.store_id, …) tem de ser sempre local à transação.
 Conhecido e correto: backend-rust/src/tenancy/db.rs (set_config(…, true)); `SET LOCAL statement_timeout` em tenancy/portal*.rs; workers-go/internal/audit/{store,actor}.go (set_config(…, true)).
 Inventário (só leitura) em backend-rust/src e workers-go: SET sem LOCAL, set_config(…, false), advisory locks de sessão, LISTEN/NOTIFY, tabelas temporárias, cursores WITH HOLD, queries fora de transação que dependam de um SET.
-PAUSE retém os pedidos (não os recusa); o limite é o timeout do cliente. Alvo no cutover: ≤ 30 s.
+PAUSE retém os pedidos (não os recusa); o limite é o timeout do cliente. Pausa até 30 s no cutover: aceite pelo owner (01/12).
 ```
 
 ## Feito quando

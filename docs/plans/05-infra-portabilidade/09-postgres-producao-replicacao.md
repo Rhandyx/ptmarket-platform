@@ -10,7 +10,7 @@ A configuração de produção do Postgres fica versionada e permite levantar um
 
 ## Não tocar
 - `infra/postgres/init/**` — só corre com volume novo; mudá-lo obriga a apagar a BD de dev.
-- `migrations/**` e `infra/docker-compose.dev.yml` — fila do épico 04 e dos cartões 02/08/10.
+- `migrations/**` e `infra/docker-compose.dev.yml` — fila do épico 04 e dos cartões 02/10.
 
 ## Contexto exato (documento do owner §3 + spec 08 §3.3; não ler specs)
 ```

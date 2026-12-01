@@ -9,6 +9,10 @@ Rust/Axum/SQLx `backend-rust/` · Go/Asynq `workers-go/` · PostgreSQL 18 `migra
 4. UI: nunca `alert()`/`confirm()`/`prompt()`; WCAG 2.2 AA; sem prova em browser real não entra.
 5. Omnibus: mudar preço → `product_price_history`. Art. 53.º → IVA 0%.
 
+## Papéis (owner, 01/12/2026)
+- **Claude Code:** backend Rust, PostgreSQL/migrations, storage S3/WebP, segurança (auditorias), Docker/infra (`docs/INFRA_PORTABILIDADE.md`, épico 05) e `docs/ESTADO.md`.
+- **Antigravity (`agy`):** frontend Next.js: design, layout, componentes UI e ligação à API existente (cliente gerado do `openapi.json`; o contrato muda só pelo Claude Code, que corre `npm run gen:api`). As regras 4 e `.claude/rules/frontend.md` valem igual.
+
 ## Método
 - Nova conversa: ler `docs/ESTADO.md` primeiro.
 - Épico → `architect-master` escreve cartões em `docs/plans/` → um agente por cartão (lê só o cartão) → `security-auditor` + `ux-reviewer` → supervisor revê o diff.
