@@ -169,6 +169,8 @@ pub fn api(
         )
         // Patrocínios da entidade (cartão 03/20): `sponsor_admin` + 2FA; a lista é leitura de
         // admin (síncrona na caixa negra, por isso neste grupo).
+        // Entidades do `sponsor_admin` em sessão (cartão 04/06): leitura de admin (síncrona).
+        .route("/api/v1/sponsors/mine", get(sponsors::http::my_sponsors))
         .route(
             "/api/v1/sponsors/{entity_id}/sponsorships",
             get(sponsors::http::entity_sponsorships),

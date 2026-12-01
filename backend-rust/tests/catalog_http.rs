@@ -992,7 +992,10 @@ async fn search_fails_closed_without_redis(
     let r = get_from(&down, NP, "/api/v1/catalog/products?q=pao", w.ip).await?;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.json);
     assert_eq!(r.json["error"]["code"], "service_unavailable");
-    assert!(r.json["items"].is_null(), "sem resultados com o travão em baixo");
+    assert!(
+        r.json["items"].is_null(),
+        "sem resultados com o travão em baixo"
+    );
     // As listas sem `q` não dependem do travão.
     let r = get_from(&down, NP, "/api/v1/catalog/products", w.ip).await?;
     assert_eq!(r.status, StatusCode::OK);

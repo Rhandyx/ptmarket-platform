@@ -71,6 +71,62 @@ pub async fn channel_for_entity(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Entidades do `sponsor_admin` (cartão 04/06)
+// ---------------------------------------------------------------------------------------------
+
+/// Entidade gerida pelo utilizador: só identificação pública. Nunca `channel_tenant_id`, áreas,
+/// contactos, preços do contrato nem comissões.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MySponsorEntity {
+    #[schema(value_type = String, format = "uuid")]
+    pub id: Uuid,
+    /// `municipality`, `parish` ou `association`.
+    pub kind: String,
+    pub name: String,
+    pub slug: String,
+    /// Chave do logótipo/brasão no storage público; `null` sem logótipo.
+    pub logo_key: Option<String>,
+    /// A entidade tem domínio próprio (canal).
+    pub has_channel: bool,
+}
+
+/// Entidades ativas de `ids` (os grants `sponsor_admin` da sessão, sem teto: os grants são
+/// limitados pela BD e um `= ANY($1)` com centenas de ids é barato), por `kind` (municipality →
+/// parish → association) e `name`. Inexistentes ou desativadas ficam de fora; nunca se corta a
+/// lista.
+pub async fn entities_by_ids(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<Vec<MySponsorEntity>, AppError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query!(
+        r#"SELECT id, kind, name, slug, logo_key,
+                  channel_tenant_id IS NOT NULL AS "has_channel!"
+           FROM sponsor_entities
+           WHERE id = ANY($1) AND is_active
+           ORDER BY array_position(ARRAY['municipality', 'parish', 'association']::text[], kind::text),
+                    name, id"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|r| MySponsorEntity {
+            id: r.id,
+            kind: r.kind,
+            name: r.name,
+            slug: r.slug,
+            logo_key: r.logo_key,
+            has_channel: r.has_channel,
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Lista
 // ---------------------------------------------------------------------------------------------
 

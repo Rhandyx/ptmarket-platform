@@ -274,6 +274,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sponsors/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Entidades ativas que o utilizador gere (`sponsor_admin`), por tipo (municipality → parish →
+         *     association) e nome. Staff sem nenhum `sponsor_admin` → `[]`. Só identificação pública: nunca
+         *     o canal, as áreas, contactos, preços do contrato nem comissões.
+         */
+        get: operations["my_sponsors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sponsors/{entity_id}/sponsorships": {
         parameters: {
             query?: never;
@@ -853,6 +874,22 @@ export interface components {
         /** @description Código TOTP (6 dígitos) ou, no `verify`, código de recuperação (10 caracteres). */
         MfaCodeRequest: {
             code: string;
+        };
+        /**
+         * @description Entidade gerida pelo utilizador: só identificação pública. Nunca `channel_tenant_id`, áreas,
+         *     contactos, preços do contrato nem comissões.
+         */
+        MySponsorEntity: {
+            /** @description A entidade tem domínio próprio (canal). */
+            has_channel: boolean;
+            /** Format: uuid */
+            id: string;
+            /** @description `municipality`, `parish` ou `association`. */
+            kind: string;
+            /** @description Chave do logótipo/brasão no storage público; `null` sem logótipo. */
+            logo_key?: string | null;
+            name: string;
+            slug: string;
         };
         /** @description Passkey criada. */
         PasskeyCreated: {
@@ -1957,6 +1994,54 @@ export interface operations {
             };
             /** @description Freguesia inexistente ou fora de vigor */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    my_sponsors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Entidades geridas pelo utilizador */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MySponsorEntity"][];
+                };
+            };
+            /** @description Sem sessão de backoffice (incluindo num Host de canal) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sem papel de backoffice (`rbac`) ou 2FA em falta (`mfa_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Parâmetros não aceites */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

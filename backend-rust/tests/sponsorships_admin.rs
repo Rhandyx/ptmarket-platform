@@ -1020,3 +1020,185 @@ async fn deactivated_entity_is_not_found(
     assert_eq!(revoked_alerts(&w).await?, 0);
     cleanup(&ns).await
 }
+
+/// `GET /api/v1/sponsors/mine` (cartão 04/06): as entidades vêm só dos grants `sponsor_admin` da
+/// sessão, ativas, pela ordem fixa (municipality → parish → association, nome); só 6 chaves; staff
+/// sem grant → `[]`; sem 2FA → 403; sem sessão ou em Host de canal → 401; query → 422; leitura
+/// síncrona do ator `municipal` na caixa negra.
+#[sqlx::test(migrations = "../migrations")]
+async fn sponsor_admin_lists_own_entities(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) -> TestResult {
+    const MINE: &str = "/api/v1/sponsors/mine";
+    const CHANNEL: &str = "camara-a.ptmarket.invalid";
+    let w = world(&opts, &conn).await?;
+    let reader = PlatformReader::new(&w.owner, &w.app).await?;
+    // Canal próprio e logótipo da Câmara; uma associação cujo nome viria antes por ordem
+    // alfabética; uma segunda Junta (ordem por nome dentro do tipo); uma Junta desativada; a
+    // entidade de outro utilizador.
+    let channel = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO tenants (id, slug, custom_domain, name, tenant_type, country_code)
+         VALUES ($1, 'camara-a', $2, 'Câmara A', 'municipal', 'PT')",
+        channel,
+        CHANNEL
+    )
+    .execute(&w.owner)
+    .await?;
+    sqlx::query!(
+        "UPDATE sponsor_entities SET channel_tenant_id = $2, logo_key = 'logos/camara-a.webp'
+         WHERE id = $1",
+        w.camara,
+        channel
+    )
+    .execute(&w.owner)
+    .await?;
+    let assoc = entity(&w.owner, "association", "Aaa Associação", None, true).await?;
+    let junta_b = entity(&w.owner, "parish", "Alfa Junta", Some("930102"), true).await?;
+    let off = entity(
+        &w.owner,
+        "parish",
+        "Junta Desativada",
+        Some("930101"),
+        false,
+    )
+    .await?;
+    let other = entity(&w.owner, "parish", "Junta de Outro", Some("930102"), true).await?;
+    let sa = |e: Uuid| ("sponsor_admin", None, None, Some(e));
+    let multi = seed_user(
+        &w,
+        "multi@x.pt",
+        &[sa(assoc), sa(w.junta), sa(off), sa(w.camara), sa(junta_b)],
+    )
+    .await?;
+    let both = seed_user(&w, "ambas@x.pt", &[sa(w.junta), sa(w.camara)]).await?;
+    let one = seed_user(&w, "uma@x.pt", &[sa(w.junta)]).await?;
+    let _outro = seed_user(&w, "outro@x.pt", &[sa(other)]).await?;
+    let l1 = seed_store(&w, "loja-1", "930101", true).await?;
+    let t = Some(w.tenant.as_uuid());
+    let dona = seed_user(&w, "dona@x.pt", &[("merchant_owner", t, Some(l1), None)]).await?;
+    let sup = seed_user(&w, "super@x.pt", &[("super_admin", None, None, None)]).await?;
+    let ns = format!("test:sponsor-admin:{}:", Uuid::now_v7());
+    let app = router(&w.app, &ns)?;
+    let names = |r: &Reply| -> Vec<String> {
+        r.json()
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| e["name"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // Sem sessão → 401.
+    let r = get(&app, MINE, "").await?;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+
+    // Sem 2FA → 403 `mfa_required`.
+    let cb = login(&app, "ambas@x.pt").await?;
+    let r = get(&app, MINE, &cb).await?;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    elevate(&w, both).await?;
+
+    // Câmara e Junta: as duas, pela ordem fixa; nunca a entidade de outro utilizador.
+    let r = get(&app, MINE, &cb).await?;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(names(&r), ["Câmara A", "Junta J"], "{}", r.body);
+    assert!(!r.body.contains(&other.to_string()));
+
+    // Só as 6 chaves; nada do canal, comissões nem contactos; sem cache.
+    let arr = r.json().as_array().cloned().unwrap_or_default();
+    for e in &arr {
+        let mut keys: Vec<&str> = e
+            .as_object()
+            .map(|o| o.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["has_channel", "id", "kind", "logo_key", "name", "slug"]
+        );
+    }
+    for bad in ["channel_tenant_id", "commission", "email", "phone", "area"] {
+        assert!(!r.body.contains(bad), "{bad} em {}", r.body);
+    }
+    assert!(!r.body.contains(&channel.to_string()), "{}", r.body);
+    assert_eq!(arr[0]["id"], json!(w.camara));
+    assert_eq!(arr[0]["kind"], json!("municipality"));
+    assert_eq!(arr[0]["logo_key"], json!("logos/camara-a.webp"));
+    assert_eq!(arr[0]["has_channel"], json!(true));
+    assert_eq!(arr[1]["id"], json!(w.junta));
+    assert_eq!(arr[1]["kind"], json!("parish"));
+    assert!(arr[1]["logo_key"].is_null());
+    assert_eq!(arr[1]["has_channel"], json!(false));
+
+    // Um só grant → uma.
+    let c1 = session(&app, &w, "uma@x.pt", one).await?;
+    let r = get(&app, MINE, &c1).await?;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(names(&r), ["Junta J"], "{}", r.body);
+
+    // Tipo antes do nome; nome dentro do tipo; a desativada não aparece.
+    let cm = session(&app, &w, "multi@x.pt", multi).await?;
+    let r = get(&app, MINE, &cm).await?;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        names(&r),
+        ["Câmara A", "Alfa Junta", "Junta J", "Aaa Associação"],
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains(&off.to_string()));
+
+    // Parâmetros não aceites → 422 (nenhum id entra pelo pedido).
+    for q in ["entity_id=1", "x=1"] {
+        let r = get(&app, &format!("{MINE}?{q}"), &cm).await?;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{q}: {}",
+            r.body
+        );
+    }
+
+    // A mesma sessão num Host de canal → 401 (painel único).
+    let r = send(
+        &app,
+        Method::GET,
+        MINE,
+        &[(header::HOST, CHANNEL), (header::COOKIE, &cm)],
+        "",
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+
+    // Lojista e super_admin (com 2FA) → [].
+    for (email, user) in [("dona@x.pt", dona), ("super@x.pt", sup)] {
+        let c = session(&app, &w, email, user).await?;
+        let r = get(&app, MINE, &c).await?;
+        assert_eq!(r.status, StatusCode::OK, "{email}: {}", r.body);
+        assert_eq!(r.json(), json!([]), "{email}: {}", r.body);
+    }
+
+    // Caixa negra: leitura síncrona (já na BD sem o consumidor do Stream) do ator `municipal`.
+    let evs = reader.events(&w.app, Some(multi)).await?;
+    let read = |e: &Value| {
+        is(e, "action", "http.get") && is(e, "target_id", MINE) && is(e, "actor_type", "municipal")
+    };
+    assert_eq!(
+        count(&evs, |e| read(e) && is(e, "outcome", "success")),
+        3,
+        "{evs:?}"
+    );
+    let evs = reader.events(&w.app, Some(both)).await?;
+    assert_eq!(
+        count(&evs, |e| is(e, "target_id", MINE)
+            && is(e, "outcome", "denied")
+            && is(e, "reason", "mfa_required")),
+        1,
+        "{evs:?}"
+    );
+    cleanup(&ns).await
+}

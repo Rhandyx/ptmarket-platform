@@ -707,6 +707,42 @@
         }
       }
     },
+    "/api/v1/sponsors/mine": {
+      "get": {
+        "tags": [
+          "sponsors"
+        ],
+        "summary": "Entidades ativas que o utilizador gere (`sponsor_admin`), por tipo (municipality → parish →\nassociation) e nome. Staff sem nenhum `sponsor_admin` → `[]`. Só identificação pública: nunca\no canal, as áreas, contactos, preços do contrato nem comissões.",
+        "operationId": "my_sponsors",
+        "responses": {
+          "200": {
+            "description": "Entidades geridas pelo utilizador",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MySponsorEntity"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sem sessão de backoffice (incluindo num Host de canal)"
+          },
+          "403": {
+            "description": "Sem papel de backoffice (`rbac`) ou 2FA em falta (`mfa_required`)"
+          },
+          "422": {
+            "description": "Parâmetros não aceites"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
     "/api/v1/sponsors/{entity_id}/sponsorships": {
       "get": {
         "tags": [
@@ -2382,6 +2418,44 @@
           }
         },
         "additionalProperties": false
+      },
+      "MySponsorEntity": {
+        "type": "object",
+        "description": "Entidade gerida pelo utilizador: só identificação pública. Nunca `channel_tenant_id`, áreas,\ncontactos, preços do contrato nem comissões.",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "slug",
+          "has_channel"
+        ],
+        "properties": {
+          "has_channel": {
+            "type": "boolean",
+            "description": "A entidade tem domínio próprio (canal)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`municipality`, `parish` ou `association`."
+          },
+          "logo_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Chave do logótipo/brasão no storage público; `null` sem logótipo."
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
       },
       "PasskeyCreated": {
         "type": "object",

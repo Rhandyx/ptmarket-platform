@@ -7,6 +7,7 @@
 //!
 //! Endpoints do `sponsor_admin` (cartão 03/20, no fim do ficheiro): lista, aprovar, rejeitar e
 //! revogar os patrocínios da entidade (`begin_sponsor_tx` no canal nacional do país da entidade).
+//! E (cartão 04/06) `GET /api/v1/sponsors/mine`: as entidades do `sponsor_admin` em sessão.
 
 use std::collections::HashMap;
 
@@ -26,16 +27,19 @@ use uuid::Uuid;
 
 use crate::{
     audit::{AuditCtx, AuditEvent, Outcome, record},
-    error::AppError,
+    error::{AppError, FieldError},
     identity::{
         elevate::NoImpersonation,
         http::no_store,
-        rbac::{DENIED_IDOR, RequireSponsorAdmin, RequireStoreOwner, RequireStoreRole},
+        rbac::{
+            DENIED_IDOR, DENIED_MFA, RequireSponsorAdmin, RequireStaff, RequireStoreOwner,
+            RequireStoreRole, Role,
+        },
     },
     payments::commission::{self, PlanView},
     sponsors::{
         PUBLIC_COUNTRY,
-        admin::{self, Decision, EntitySponsorshipPage, ListFilter},
+        admin::{self, Decision, EntitySponsorshipPage, ListFilter, MySponsorEntity},
         eligibility::{self, SponsorSummary},
         geo::{self, GeoItem},
         sponsorships::{
@@ -900,4 +904,68 @@ async fn decide_with_reason(
         admin::reject(&mut tx, r.entity_id(), id, r.user_id, reason).await?
     };
     finish_decision(tx, action, r.entity_id(), id, decision, Some(reason)).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entidades do `sponsor_admin` em sessão (cartão 04/06): `GET /api/v1/sponsors/mine`.
+// Os ids vêm SÓ dos grants `sponsor_admin` da sessão (anti-IDOR por construção); nenhum id do
+// pedido. Sessão de staff com 2FA feito (o mesmo nível do `RequireSponsorAdmin`).
+// ---------------------------------------------------------------------------------------------
+
+/// `GET /api/v1/sponsors/mine` não aceita parâmetros: qualquer campo → 422.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MineQuery {}
+
+/// Entidades ativas que o utilizador gere (`sponsor_admin`), por tipo (municipality → parish →
+/// association) e nome. Staff sem nenhum `sponsor_admin` → `[]`. Só identificação pública: nunca
+/// o canal, as áreas, contactos, preços do contrato nem comissões.
+#[utoipa::path(
+    get,
+    path = "/api/v1/sponsors/mine",
+    tag = "sponsors",
+    responses(
+        (status = 200, description = "Entidades geridas pelo utilizador", body = Vec<MySponsorEntity>),
+        (status = 401, description = "Sem sessão de backoffice (incluindo num Host de canal)"),
+        (status = 403, description = "Sem papel de backoffice (`rbac`) ou 2FA em falta (`mfa_required`)"),
+        (status = 422, description = "Parâmetros não aceites"),
+        (status = 503, description = "Serviço temporariamente indisponível")
+    )
+)]
+pub async fn my_sponsors(
+    State(st): State<AppState>,
+    staff: RequireStaff,
+    q: Result<Query<MineQuery>, QueryRejection>,
+) -> Result<Response, AppError> {
+    // `RequireStaff` só exige o 2FA quando o papel o pede; aqui é sempre exigido (falha fechado).
+    if !staff.mfa_verified {
+        return Ok(no_store(
+            (Extension(DENIED_MFA), AppError::Forbidden).into_response(),
+        ));
+    }
+    if q.is_err() {
+        return Ok(no_store(
+            AppError::Validation(vec![FieldError {
+                field: "query".to_owned(),
+                message: "este pedido não aceita parâmetros".to_owned(),
+            }])
+            .into_response(),
+        ));
+    }
+    let mut ids: Vec<Uuid> = staff
+        .roles
+        .iter()
+        .filter(|g| g.role == Role::SponsorAdmin)
+        .filter_map(|g| g.sponsor_entity_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(no_store(
+            Json(Vec::<MySponsorEntity>::new()).into_response(),
+        ));
+    }
+    let mut conn = st.db_primary.acquire().await.map_err(db_error)?;
+    let items = admin::entities_by_ids(&mut conn, &ids).await?;
+    Ok(no_store(Json(items).into_response()))
 }

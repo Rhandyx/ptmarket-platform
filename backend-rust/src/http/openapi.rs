@@ -41,6 +41,7 @@ use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
         sponsors::http::approve_sponsorship,
         sponsors::http::reject_sponsorship,
         sponsors::http::revoke_sponsorship,
+        sponsors::http::my_sponsors,
         catalog::http::categories,
         catalog::http::products,
         catalog::http::product,
