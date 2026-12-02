@@ -110,6 +110,23 @@ pub struct Config {
     /// segredos gravados antes de uma rotação da `TOTP_ENC_KEY` (e verificam códigos de recuperação
     /// antigos). Cada uma validada como a `TOTP_ENC_KEY`.
     pub totp_enc_keys_old: Vec<SecretString>,
+    /// `SHUTDOWN_GRACE_SECS` (1–120, omissão 25): tempo máximo a esperar pelos pedidos em curso no SIGTERM.
+    pub shutdown_grace: std::time::Duration,
+}
+
+const SHUTDOWN_GRACE_SECS: &str = "SHUTDOWN_GRACE_SECS";
+
+fn shutdown_grace(raw: Option<String>) -> Result<std::time::Duration, ConfigError> {
+    let Some(v) = raw.filter(|v| !v.is_empty()) else {
+        return Ok(std::time::Duration::from_secs(25));
+    };
+    match v.parse::<u64>() {
+        Ok(n) if (1..=120).contains(&n) => Ok(std::time::Duration::from_secs(n)),
+        _ => Err(ConfigError::Invalid(
+            SHUTDOWN_GRACE_SECS,
+            "inteiro entre 1 e 120",
+        )),
+    }
 }
 
 fn platform_host(raw: Option<String>) -> Result<Option<String>, ConfigError> {
@@ -347,6 +364,7 @@ impl Config {
             account_hash_key: account_hash_key(get(ACCOUNT_HASH_KEY))?,
             totp_enc_key: totp_enc_key(get(TOTP_ENC_KEY))?,
             totp_enc_keys_old: totp_enc_keys_old(get(TOTP_ENC_KEYS_OLD))?,
+            shutdown_grace: shutdown_grace(get(SHUTDOWN_GRACE_SECS))?,
         };
         if app_env.is_strict() {
             cfg.check_strict()?;
@@ -655,6 +673,28 @@ mod tests {
                 e.as_deref().is_some_and(|s| !s.contains("segredo")),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn shutdown_grace_default_and_validated() {
+        let c = Config::from_lookup(env(&OK));
+        assert!(c.is_ok_and(|c| c.shutdown_grace.as_secs() == 25));
+        for (val, good) in [
+            ("1", true),
+            ("120", true),
+            ("0", false),
+            ("121", false),
+            ("abc", false),
+            ("-1", false),
+        ] {
+            let mut v = OK.to_vec();
+            v.push(("SHUTDOWN_GRACE_SECS", val));
+            let r = Config::from_lookup(env(&v));
+            assert_eq!(r.is_ok(), good, "{val}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains("SHUTDOWN_GRACE_SECS"));
+            }
         }
     }
 

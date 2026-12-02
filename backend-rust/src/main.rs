@@ -1,5 +1,3 @@
-use std::net::SocketAddr;
-
 use ptmarket_api::{
     config::Config,
     http,
@@ -67,12 +65,28 @@ async fn run() -> anyhow::Result<()> {
     tracing::info!(addr = %cfg.bind_addr, app_env = ?cfg.app_env, "a escutar");
     let trusted = TrustedProxies::new(cfg.trusted_proxy_cidrs);
     // ConnectInfo: o peer TCP decide se `CF-Connecting-IP`/`x-request-id` contam (caixa negra).
-    let app = http::router_with_sessions(state, trusted, sessions)
-        .into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let (db_primary, db_replica, redis) = (
+        state.db_primary.clone(),
+        state.db_replica.clone(),
+        state.redis.clone(),
+    );
+    let app = http::router_with_sessions(state, trusted, sessions);
+    let (signal, force) = http::shutdown::os_signals()?;
+    let outcome = http::shutdown::serve(
+        listener,
+        app,
+        signal,
+        force,
+        cfg.shutdown_grace,
+        &http::shutdown::DRAINING,
+    )
+    .await?;
+    if matches!(outcome, http::shutdown::Outcome::Drained) {
+        // Pools só depois de os pedidos acabarem.
+        db_primary.close().await;
+        db_replica.close().await;
+        redis.close();
+    }
+    tracing::info!("parado");
     Ok(())
 }

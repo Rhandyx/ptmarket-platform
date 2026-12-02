@@ -4,6 +4,7 @@ pub mod audit_layer;
 pub mod client_ip;
 pub mod health;
 pub mod openapi;
+pub mod shutdown;
 pub mod telemetry;
 
 use std::time::Duration;
