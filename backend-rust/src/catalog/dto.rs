@@ -203,7 +203,7 @@ pub struct StoreProfile {
     pub nif: String,
     pub email: String,
     pub phone: Option<String>,
-    /// Morada do comerciante.
+    /// Morada física da loja (`storefront_address`, spec 14 §5); `{}` se não declarada.
     #[schema(value_type = Object)]
     pub address: Value,
     #[schema(value_type = Object)]
@@ -224,7 +224,7 @@ impl From<&PortalStoreProfile> for StoreProfile {
             nif: p.store.nif.clone(),
             email: p.email.clone(),
             phone: p.phone.clone(),
-            address: p.address_json.clone(),
+            address: p.storefront_address.clone(),
             business_hours: p.business_hours.clone(),
             vacation_message: p.vacation_message.clone(),
             supports_click_collect: p.supports_click_collect,

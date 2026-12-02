@@ -257,9 +257,12 @@ BEGIN
 
         -- Depois de um remove que desativou (o histórico de preços não se apaga): reativar e republicar.
         UPDATE public.stores SET is_active = true WHERE id = md5('demo-store-' || s.slug)::uuid AND NOT is_active;
-        UPDATE public.products pr SET is_published = p.published
+        -- O remove apaga as categorias demo- e o FK (ON DELETE SET NULL) deixa os produtos guardados
+        -- sem categoria: repor também a category_id.
+        UPDATE public.products pr SET is_published = p.published, category_id = md5('demo-cat-' || p.cat)::uuid
         FROM demo_products p WHERE p.store_n = s.n AND pr.id = md5('demo-product-' || p.key)::uuid
-          AND pr.is_published IS DISTINCT FROM p.published;
+          AND (pr.is_published IS DISTINCT FROM p.published
+               OR pr.category_id IS DISTINCT FROM md5('demo-cat-' || p.cat)::uuid);
 
         -- Variante base ('a'): para os produtos Omnibus entra com o preço inicial (+ preço de referência).
         INSERT INTO public.product_variants (id, tenant_id, product_id, sku, price_cents, compare_at_price_cents,

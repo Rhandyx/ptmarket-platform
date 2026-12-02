@@ -1185,7 +1185,7 @@ export interface components {
          *     obrigatória: DSA art. 30.º, DL 7/2004 art. 10.º).
          */
         StoreProfile: components["schemas"]["StoreCard"] & {
-            /** @description Morada do comerciante. */
+            /** @description Morada física da loja (`storefront_address`, spec 14 §5); `{}` se não declarada. */
             address: Record<string, never>;
             business_hours: Record<string, never>;
             email: string;

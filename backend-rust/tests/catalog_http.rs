@@ -217,11 +217,14 @@ async fn seed_store(
         .execute(&mut *tx)
         .await?;
     let r = sqlx::query(
-        "UPDATE stores SET custom_commission_bps = 777, kyc_verified = true, is_vacation_mode = $2
+        "UPDATE stores SET custom_commission_bps = 777, kyc_verified = true, is_vacation_mode = $2,
+                address_json = $3, storefront_address = $4
          WHERE id = $1",
     )
     .bind(scope.store_id())
     .bind(art53)
+    .bind(json!({"street": "deprecada"}))
+    .bind(json!({"street": "Rua da Loja 1", "city": "Águeda"}))
     .execute(&mut *tx)
     .await?;
     sqlx::query("ALTER TABLE stores FORCE ROW LEVEL SECURITY")
@@ -783,6 +786,8 @@ async fn json_has_no_secrets_integer_money_omnibus_and_art53(
     assert_eq!(st["vat_exempt_art53"], true);
     assert_eq!(st["legal_name"], "Apicultor");
     assert_eq!(st["nif"], "500000000");
+    // Morada pública = `storefront_address` (spec 14 §5), nunca a `address_json` deprecada.
+    assert_eq!(st["address"], json!({"street": "Rua da Loja 1", "city": "Águeda"}));
     assert_eq!(st["is_vacation_mode"], true);
     // `is_vacation_mode` também no StoreCard (listas e página de produto).
     let list = w.ok(NP, "/api/v1/catalog/stores").await?;

@@ -3269,7 +3269,7 @@
             "properties": {
               "address": {
                 "type": "object",
-                "description": "Morada do comerciante."
+                "description": "Morada física da loja (`storefront_address`, spec 14 §5); `{}` se não declarada."
               },
               "business_hours": {
                 "type": "object"
