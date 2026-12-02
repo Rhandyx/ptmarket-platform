@@ -38,3 +38,17 @@ UI: nunca alert()/confirm()/prompt(); HTML semântico (listas em <ul>, um <h1> p
 
 ## Re-provar (funcionalidades já aprovadas que partilham este código)
 - `/design-system`, `/design-system/montra`, `/registar-loja` e `/painel/entrar` continuam a abrir (a home mudou de pasta); `npm run test:e2e` completo
+
+## Devolução do supervisor (02/12/2026): auditoria OK, prova FALHOU
+Auditoria ASVS sem Crítico/Alto/Médio. As categorias davam 404 por causa do seed demo (corrigido em `0391334`: o `has_products` e o `/categoria/*` já funcionam).
+**Bloqueantes**
+1. Home sem JS: "Novidades" (24 produtos) e "Carregar mais" ficam invisíveis. O `<Suspense>` de `(montra)/page.tsx:116` faz streaming e o conteúdo só é revelado por script. Correção: sem `<Suspense>` nessa secção (await direto no Server Component).
+2. `/pesquisa?q=<300 caracteres sem espaços>` dá overflow horizontal de ~2800 px a 375 px (Chromium e WebKit), no `<h1>` "Resultados para «…»". Correção: `overflow-wrap: anywhere` no termo e no `<h1>`.
+3. `e2e/montra-listagem.spec.ts` falha (`Frame cannot run scripts`): o axe corre num contexto sem JS. A mesma correção do cartão 12 (devolução, ponto 1). Nos fluxos sem JS, usar `toBeVisible()`: teria apanhado o ponto 1.
+**Baixos**
+4. `cursor` sem limite de tamanho (`catalog.ts`, `pesquisa/page.tsx`): > 512 → tratar como ausente.
+5. `q.slice(0,200)` pode partir um par surrogate: cortar por pontos de código (`Array.from(q).slice(0,200).join("")`) e remover caracteres de controlo.
+**Partilhado com o 12 (autorizado criar/alterar, só isto)**
+6. `src/app/(montra)/not-found.tsx` (criar): o 404 por omissão do Next está em inglês ("This page could not be found.") e tem `<style>` inline sem nonce (aviso de CSP na consola em Chromium e WebKit). Página em pt-PT, com ligação ao início, sem estilos inline.
+7. `src/components/storefront/ProductCard` (do cartão 10): a ligação do título mede 22 px de altura (< 24) e só o título é clicável. Fazer o cartão inteiro clicável (stretched link com `::after`, um só alvo, foco visível no cartão) e garantir ≥ 24 px. Re-provar `/design-system/montra`.
+Nota: o aviso intermitente de CSP de stylesheet só em WebKit é dívida antiga (ESTADO, "WebKit: aviso intermitente de CSP em `<link nonce>`"); não é deste cartão.

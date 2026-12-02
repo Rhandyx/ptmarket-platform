@@ -40,3 +40,13 @@ UI: nunca alert()/confirm()/prompt(); um <h1>; alvos ≥ 24×24 px; foco visíve
 
 ## Re-provar (funcionalidades já aprovadas que partilham este código)
 - `tests/lint-guards.test.ts` e `tests/security-headers.test.ts` verdes (a exceção do JSON-LD não abre mais nada); `/design-system/montra` sem alterações
+
+## Devolução do supervisor (02/12/2026): auditoria OK, prova com um bloqueante
+Auditoria ASVS sem Crítico/Alto/Médio. Prova em browser real (Chromium + WebKit, 375/1440, claro/escuro, build de produção, API real) verde: axe 0, sem overflow, reflow 320, JSON-LD com nonce, variantes sem JS, 5 dados legais, férias, 404. A morada vazia era do backend (corrigido em `0391334`).
+**Bloqueante**
+1. `e2e/montra-ficha.spec.ts` falha em Chromium e WebKit: `Frame cannot run scripts`. O axe (e qualquer `page.evaluate`) corre num contexto `javaScriptEnabled: false`, e a recolha de erros de CSP nesse contexto não prova nada. Correção: um contexto com JS para axe, CSP e JSON-LD; o contexto sem JS só para os fluxos (troca de variante `?v=`, ligações), com `toBeVisible()`. Para correr com backend: `playwright.config.ts` passa a aceitar `E2E_BASE_URL` (ex.: `http://demo-portal.localhost:3100`, o canal demo) e, com ela, `reuseExistingServer: true` (alteração autorizada neste ficheiro). Provar: `E2E_BACKEND=1 E2E_BASE_URL=… npx playwright test montra-ficha` verde nos 4 projetos.
+**Baixos (corrigir na mesma ronda)**
+2. `helpers.ts` `safeMailtoHref`: aceita `,` e `%` (vários destinatários). Usar um padrão de email simples sem `, ; % ? # < >`.
+3. `JsonLd.tsx` `centsToJsonLdPrice`: lança `RangeError` com preço não inteiro/negativo e a página dá 500. Omitir o `Offer` nesse caso.
+4. `entidade/[slug]/page.tsx`: `BADGE_KIND_LABEL[badge.kind]` sem valor por omissão (`?? ""`).
+**Partilhado com o 11 (autorizado criar/alterar, só isto):** ver "Partilhado" na devolução do cartão 11.
