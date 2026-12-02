@@ -1,0 +1,266 @@
+/* Páginas de listagem, home, categorias, pesquisa e lojas da montra. Só tokens. */
+
+.stack {
+  display: grid;
+  gap: var(--space-8);
+  min-inline-size: 0;
+}
+
+.hero {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  max-inline-size: var(--measure);
+  padding-block-end: var(--space-6);
+  border-block-end: 0.0625rem solid var(--color-border);
+}
+
+.eyebrow {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-primary);
+}
+
+.title {
+  margin: 0;
+  min-inline-size: 0;
+  font-family: var(--sf-title-font, var(--font-display));
+  font-size: clamp(1.75rem, 1.35rem + 1.8vw, 3rem);
+  font-weight: var(--sf-title-weight, 700);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--sf-title-tracking, var(--tracking-display));
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.lead {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+}
+
+.heroActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.actionLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--target-min);
+  padding: var(--space-2) var(--space-5);
+  border: 0.0625rem solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.actionLink:hover {
+  border-color: var(--color-text);
+  background: var(--color-surface-alt);
+}
+
+.section {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+}
+
+.sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.sectionTitle {
+  margin: 0;
+  font-family: var(--sf-title-font, var(--font-display));
+  font-size: var(--text-xl);
+  font-weight: var(--sf-title-weight, 700);
+  line-height: var(--leading-snug);
+}
+
+.orderNote {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- categorias ---------- */
+
+.categoryList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.categoryLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--target-min);
+  padding: var(--space-2) var(--space-4);
+  border: 0.0625rem solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.categoryLink:hover {
+  border-color: var(--color-primary);
+  background: var(--color-surface-alt);
+}
+
+/* ---------- migalhas ---------- */
+
+.breadcrumbList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.breadcrumbItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.breadcrumbLink {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--target-min);
+  color: var(--color-text-muted);
+  text-decoration: underline;
+}
+
+.breadcrumbLink:hover {
+  color: var(--color-text);
+}
+
+/* ---------- lojas ---------- */
+
+.storeGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storeCard {
+  display: flex;
+  min-inline-size: 0;
+  padding: var(--space-5);
+  border: 0.0625rem solid var(--color-border);
+  border-radius: var(--sf-card-radius, var(--radius-md));
+  background: var(--color-surface);
+}
+
+@media (width >= 26rem) {
+  .storeGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (width >= 60rem) {
+  .storeGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---------- pesquisa ---------- */
+
+.searchForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  max-inline-size: 38rem;
+}
+
+.searchInput {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  min-block-size: var(--target-min);
+  padding: var(--space-2) var(--space-4);
+  border: 0.0625rem solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-base);
+}
+
+.searchSubmit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--target-min);
+  min-inline-size: var(--target-min);
+  padding-inline: var(--space-5);
+  border: 0.0625rem solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--color-secondary);
+  color: var(--color-on-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.searchSubmit:hover {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-inline-start: 0.25rem solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.skeletonGrid {
+  min-block-size: 28rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+}
+
+.srOnly {
+  position: absolute;
+  overflow: hidden;
+  inline-size: 0.0625rem;
+  block-size: 0.0625rem;
+  margin: -0.0625rem;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
