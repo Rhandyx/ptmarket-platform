@@ -50,3 +50,6 @@ Auditoria ASVS sem Crítico/Alto/Médio. Prova em browser real (Chromium + WebKi
 3. `JsonLd.tsx` `centsToJsonLdPrice`: lança `RangeError` com preço não inteiro/negativo e a página dá 500. Omitir o `Offer` nesse caso.
 4. `entidade/[slug]/page.tsx`: `BADGE_KIND_LABEL[badge.kind]` sem valor por omissão (`?? ""`).
 **Partilhado com o 11 (autorizado criar/alterar, só isto):** ver "Partilhado" na devolução do cartão 11.
+
+## Fecho (02/12/2026): aprovado
+Reauditoria sem achados (escape do JSON-LD com U+2028/2029, Offer omitido com preço inválido, `safeMailtoHref` estrito, `?? ""` nas insígnias). Reprova verde (Chromium + WebKit, 375/1440, claro/escuro: axe 0, sem overflow, reflow 320, JSON-LD com nonce, sem pop-ups). e2e verdes nos 4 projetos. Correção do supervisor no e2e: o browser esconde o atributo `nonce` depois do parse, por isso a asserção passou a ler a propriedade `.nonce` (o `toHaveAttribute("nonce")` falhava sempre).
