@@ -54,6 +54,8 @@ describe("createServerApi", () => {
     expect(r.headers.get("x-internal-token")).toBe("tok");
     expect(r.headers.get("cookie")).toBe("sid=abc");
     expect(r.headers.get("x-request-id")).toBe("r1");
+    expect(r.headers.get("cf-connecting-ip")).toBeNull();
+    expect(r.headers.get("x-forwarded-for")).toBeNull();
     expect(r.cache).toBe("no-store");
   });
   it("sem token configurado falha (nunca envia sem segredo)", () => {
@@ -61,6 +63,90 @@ describe("createServerApi", () => {
     delete process.env.INTERNAL_PROXY_TOKEN;
     expect(() => createServerApi(incoming, { baseUrl: "http://api" })).toThrow();
     if (saved !== undefined) process.env.INTERNAL_PROXY_TOKEN = saved;
+  });
+  it("reenvia CF-Connecting-IP válido (IPv4 e IPv6)", async () => {
+    const validIps = [
+      "203.0.113.10",
+      "2001:db8::1",
+      "::1",
+      "::ffff:203.0.113.10",
+      "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
+    ];
+    for (const ip of validIps) {
+      const f = mockFetch();
+      const api = createServerApi(
+        new Headers({ host: "loja.pt", "cf-connecting-ip": ip }),
+        { fetch: f, baseUrl: "http://api:8080", internalToken: "tok" },
+      );
+      await api.GET("/api/v1/tenant");
+      const r = sent(f);
+      expect(r.headers.get("cf-connecting-ip")).toBe(ip);
+      expect(r.headers.get("x-forwarded-for")).toBeNull();
+    }
+  });
+  it("ignora CF-Connecting-IP inválido sem erro nem X-Forwarded-For", async () => {
+    const invalidIps = [
+      "203.0.113.10, 198.51.100.1",
+      "not-an-ip",
+      "203.0.113.10:8080",
+      "[2001:db8::1]:443",
+      "2001:db8:1:2:3:4:5:6:8080",
+      "203.0.113.10\r\nX-Injected: 1",
+      "203.0.113.10\r\n",
+      "2001:0db8:0000:0000:0000:0000:0000:0000:000001",
+      "999.0.0.1",
+      "01.2.3.4",
+      "fe80::1%eth0",
+      "2001::db8::1",
+      "",
+    ];
+    for (const bad of invalidIps) {
+      const f = mockFetch();
+      const source = {
+        get: (name: string) =>
+          ({ host: "loja.pt", "cf-connecting-ip": bad })[name.toLowerCase()] ?? null,
+      };
+      const api = createServerApi(source, {
+        fetch: f,
+        baseUrl: "http://api:8080",
+        internalToken: "tok",
+      });
+      await expect(api.GET("/api/v1/tenant")).resolves.toMatchObject({
+        data: { slug: "loja" },
+      });
+      const r = sent(f);
+      expect(r.headers.get("cf-connecting-ip")).toBeNull();
+      expect(r.headers.get("x-forwarded-for")).toBeNull();
+    }
+  });
+  it("erros não expõem o token interno nem o IP do cliente", async () => {
+    const secretToken = "segredo-interno-xyz";
+    const clientIp = "203.0.113.10";
+    let caught: unknown;
+    try {
+      createServerApi(
+        new Headers({ host: "bad host", "cf-connecting-ip": clientIp }),
+        { baseUrl: "http://api:8080", internalToken: secretToken },
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).not.toContain(secretToken);
+    expect((caught as Error).message).not.toContain(clientIp);
+
+    const api = createServerApi(
+      new Headers({ host: "loja.pt", "cf-connecting-ip": clientIp }),
+      {
+        fetch: mockFetch(500, { code: "internal", message: "detalhe interno" }),
+        baseUrl: "http://api:8080",
+        internalToken: secretToken,
+      },
+    );
+    const err500 = await api.GET("/api/v1/tenant").catch((x: unknown) => x);
+    expect(err500).toBeInstanceOf(ApiError);
+    expect((err500 as ApiError).message).not.toContain(secretToken);
+    expect((err500 as ApiError).message).not.toContain(clientIp);
   });
 });
 

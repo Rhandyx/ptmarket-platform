@@ -36,3 +36,9 @@ A API decide o tenant pelo Host e só aceita CF-Connecting-IP de um peer que est
 
 ## Re-provar (funcionalidades já aprovadas que partilham este código)
 - Infra de dev — `DEV_CHECK_NO_UP=1 infra/scripts/dev-check.sh` continua `OK`. Página 5xx — prova em browser (375/1440 px, claro e escuro, axe 0).
+
+## Nota da auditoria do cartão 03 (02/12/2026): condições obrigatórias de confiança no IP
+O Next reenvia à API o `CF-Connecting-IP` que recebe (cartão 03). Para não ser forjável:
+- **Dev:** o Next e a API escutam só em `127.0.0.1` (`next start/dev -H 127.0.0.1`; hoje o Next escuta também na LAN). O README diz que `TRUSTED_PROXY_CIDRS` fica vazio quando não há edge e, com o edge, contém só o peer que a API vê, nunca redes largas.
+- **Produção (registar para o 14):** o Next nunca é publicado no host, só é alcançável pelo Caddy. A `TRUSTED_PROXY_CIDRS` da API contém só a rede ou o IP do Next e do Caddy. O Caddy, atrás da Cloudflare, tem `EDGE_TRUSTED_PROXIES` só com os CIDRs da Cloudflare.
+- Juntar ao `edge-dev-test.sh`: um `X-Forwarded-For` forjado também é apagado.

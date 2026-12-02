@@ -36,3 +36,6 @@ Dados pessoais (RGPD): o IP não vai para logs nem para mensagens de erro do Nex
 ## Re-provar (funcionalidades já aprovadas que partilham este código)
 - Painel: login de staff + 2FA (04/07) através do edge — prova do Claude Code, Chromium e WebKit, com e sem JS; usar um utilizador novo por corrida (o travão de 2FA acumula).
 - Montra (04/10–12), se já existir: uma página pública por `demo-camara.localhost` através do edge.
+
+## Revisão (02/12/2026): código aprovado; prova pelo edge pendente do 02
+Auditoria sem Crítico/Alto. O Médio é de configuração, de dev: com o Next acessível fora do `127.0.0.1` e o peer dele confiado na API, o IP é forjável. Passou para o cartão 02 ("Nota da auditoria do cartão 03"). `npm run verify` verde (177). **Falta (o Claude Code faz quando o 02 fechar):** o 3.º "Feito quando" (login de staff falhado na caixa negra com o IP do browser) e o "Re-provar" pelo edge. **Baixos (agy, sem pressa):** fixar por teste os casos `>45 caracteres`, `:::`, `::ffff:999.1.1.1`, espaços nas pontas e `\t`/`\x7f` (o código já os trata).
