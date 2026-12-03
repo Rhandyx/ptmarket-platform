@@ -1,0 +1,73 @@
+# Rotas comuns do edge (dev e produção). Cada site faz `import ptm_routes { … }`: o bloco passado
+# (pode ser vazio) entra em {block}, antes das rotas comuns (dev: a CDN local de /media/*).
+# A API decide o tenant pelo Host (nunca se reescreve) e só aceita CF-Connecting-IP de um peer em
+# TRUSTED_PROXY_CIDRS. CSP e HSTS das páginas são do Next: não se duplicam aqui.
+(ptm_upstream) {
+	# O valor do cliente nunca passa: client_ip só usa CF-Connecting-IP quando o peer está em
+	# EDGE_TRUSTED_PROXIES; senão é o peer TCP.
+	header_up CF-Connecting-IP {client_ip}
+	# Um deploy (upstream a reiniciar) espera até 15 s em vez de dar 502 logo.
+	lb_try_duration 15s
+	lb_try_interval 250ms
+}
+
+(ptm_routes) {
+	# 1. Cabeçalhos que só a rede interna pode pôr: os que vêm de fora apagam-se.
+	request_header -X-Internal-Token
+	request_header -X-Forwarded-Host
+	request_header -X-Forwarded-For
+	header -Server
+	encode zstd gzip
+
+	# `route` mantém a ordem escrita (sem ela o Caddy ordena os `handle` pelo matcher).
+	route {
+		# Segmentos `..` (também codificados) nunca são legítimos: os matchers de caminho veem o
+		# caminho já limpo, por isso recusa-se antes de tudo, sobre o URI original.
+		@dotdot expression `{http.request.orig_uri.path}.matches("(^|/)\\.\\.(/|$)") || {http.request.orig_uri}.matches("^[^?]*(?i:%2e%2e)")`
+		handle @dotdot {
+			respond 400
+		}
+
+		{block}
+
+		# 2. Saúde só na rede interna; imagens só pela CDN (https://cdn.ptmarket.pt).
+		@internal path /health /health/* /healthz /readyz /media /media/*
+		handle @internal {
+			respond 404
+		}
+
+		# 3. API no mesmo domínio; o resto é do Next. Host intacto (nunca header_up Host).
+		handle /api/* {
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy {$API_UPSTREAM} {
+				import ptm_upstream
+			}
+		}
+		handle {
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy {$WEB_UPSTREAM} {
+				import ptm_upstream
+			}
+		}
+	}
+
+	# 5. Upstream em baixo (depois das tentativas): página estática, sem JS.
+	# O hash é o do <style> de errors/5xx.html (o edge-dev-test.sh confirma que coincidem).
+	handle_errors 502 503 504 {
+		root * /etc/caddy/errors
+		rewrite * /5xx.html
+		header {
+			Retry-After 30
+			Cache-Control no-store
+			Content-Security-Policy "default-src 'none'; style-src 'sha256-3KE5ukb84o03zOs3GB0pZlvbvJ4pc3OLWqlKMGs3Dgk='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			-Server
+		}
+		file_server
+	}
+}

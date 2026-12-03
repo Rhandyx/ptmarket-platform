@@ -1,0 +1,22 @@
+# Edge da PT Market (épico 05, cartão 02). Um só conjunto de rotas para dev e produção:
+#   routes.caddy        rotas comuns (snippet ptm_routes), iguais em todos os ambientes
+#   sites/<EDGE_ENV>.caddy  endereços, TLS e o que só existe nesse ambiente (dev: CDN local)
+# Variáveis: EDGE_ENV (dev|prod), EDGE_TRUSTED_PROXIES (vazio = nenhum proxy é de confiança;
+# em produção só os CIDRs da Cloudflare), API_UPSTREAM, WEB_UPSTREAM, MEDIA_LOCAL_ROOT (só dev).
+{
+	admin off
+	servers {
+		trusted_proxies static {$EDGE_TRUSTED_PROXIES}
+		client_ip_headers CF-Connecting-IP
+		# Contra ligações lentas/presas; h3 fica de fora (a Cloudflare fala h1/h2 com a origem).
+		timeouts {
+			read_header 10s
+			read_body 60s
+			idle 2m
+		}
+		protocols h1 h2
+	}
+}
+
+import routes.caddy
+import sites/{$EDGE_ENV}.caddy

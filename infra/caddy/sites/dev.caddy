@@ -1,0 +1,29 @@
+# Site de dev: TLS interno do Caddy (o browser de prova usa ignoreHTTPSErrors) e CDN local das
+# imagens. O Next e a API correm no host (host.docker.internal), a escutar só em 127.0.0.1.
+https://localhost, https://*.localhost {
+	tls internal
+
+	import ptm_routes {
+		# CDN de dev (SÓ aqui): imagens do driver `local` da API, montadas só de leitura em
+		# /srv/media. Em produção /media/* dá 404 e as imagens saem de https://cdn.ptmarket.pt.
+		@media_bad_method {
+			path /media /media/*
+			not method GET HEAD
+		}
+		handle @media_bad_method {
+			header Allow "GET, HEAD"
+			respond 405
+		}
+		@media_ok path_regexp ^/media/[a-z0-9][a-z0-9/_-]{0,200}\.webp$
+		handle @media_ok {
+			uri strip_prefix /media
+			root * /srv/media
+			header {
+				Content-Type image/webp
+				X-Content-Type-Options nosniff
+				Cache-Control "public, max-age=60"
+			}
+			file_server
+		}
+	}
+}
