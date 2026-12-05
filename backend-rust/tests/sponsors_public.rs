@@ -56,6 +56,7 @@ fn state(app: &PgPool) -> anyhow::Result<AppState> {
             Some(ADMIN_HOST.to_owned()),
             Some(TOKEN.to_owned().into()),
         )),
+        cdn_public_url: None,
     })
 }
 

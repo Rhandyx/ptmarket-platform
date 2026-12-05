@@ -4,6 +4,8 @@
 //! 404), classe `AuditClass::ReadAsync` (posta em `http::api`: leitura anónima não grava na caixa
 //! negra), na réplica e SÓ por `tenancy::portal` (`begin_portal_read_tx` + `finish()`): este
 //! módulo não escreve SQL. Sem `Set-Cookie`; só `categories` leva `Cache-Control` (curta).
+//! Imagens: URLs absolutos `CDN_PUBLIC_URL` + `/` + chave (`AppState::cdn_public_url`; ver
+//! `dto::images`).
 //!
 //! Input: query com `deny_unknown_fields` (forma inválida, campo desconhecido, `limit` fora de
 //! 1..=48 ou cursor inválido → 422); slugs (`category`, `store`, `entity`, `{slug}`) com mais de 64
@@ -354,7 +356,7 @@ pub async fn products(
         let items = page
             .items
             .iter()
-            .map(|c| ProductCard::new(c, lang))
+            .map(|c| ProductCard::new(c, lang, s.cdn_public_url.as_deref()))
             .collect();
         return product_page(items, page.next);
     }
@@ -382,7 +384,7 @@ pub async fn products(
     let items = page
         .items
         .iter()
-        .map(|c| ProductCard::new(c, lang))
+        .map(|c| ProductCard::new(c, lang, s.cdn_public_url.as_deref()))
         .collect();
     product_page(items, page.next)
 }
@@ -419,7 +421,7 @@ pub async fn product(
             Some(_) => tx.categories().await?,
             None => Vec::new(),
         };
-        Ok(Product::new(&p, &cats, lang))
+        Ok(Product::new(&p, &cats, lang, s.cdn_public_url.as_deref()))
     })
     .await?;
     Ok(Json(out).into_response())

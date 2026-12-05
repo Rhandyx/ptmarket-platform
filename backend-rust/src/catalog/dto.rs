@@ -6,8 +6,10 @@
 //! (`previous_lowest_cents`) e o IVA efetivo (art. 53.º → 0) vêm já do portal.
 //!
 //! Textos por língua (`{"pt": …, "es": …}`) saem já resolvidos pela língua do canal (`Lang`).
-//! Imagens: só entradas cujos `thumb`, `card` e `full` são caminhos locais `/media/…` (CSP
-//! `img-src 'self'`); o resto é ignorado.
+//! Imagens: na BD cada variante é uma chave relativa do storage (`storage::validate_key`); a
+//! resposta leva `CDN_PUBLIC_URL` + `/` + chave (URL absoluto https, sempre no host da CDN). Só
+//! contam entradas com `thumb`, `card` e `full` válidos; o resto é ignorado. Sem `CDN_PUBLIC_URL`
+//! (só development/test) não sai nenhuma imagem.
 
 use std::collections::HashMap;
 
@@ -16,6 +18,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::storage::validate_key;
 use crate::tenancy::{
     CountryCode, PortalCategory, PortalProduct, PortalProductCard, PortalStore, PortalStoreProfile,
     PortalVariant, ShippingScope, SponsorKind, StoreBadge,
@@ -23,12 +26,6 @@ use crate::tenancy::{
 
 /// Máximo de caracteres da descrição devolvida (o resto é cortado).
 pub const MAX_DESCRIPTION_CHARS: usize = 20_000;
-
-/// Máximo de caracteres de um caminho de imagem aceite.
-const MAX_IMAGE_PATH_CHARS: usize = 512;
-
-/// Prefixo obrigatório dos caminhos de imagem.
-const MEDIA_PREFIX: &str = "/media/";
 
 /// Língua dos textos: a do canal; se faltar, a outra; se faltarem as duas, `""`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,52 +59,55 @@ impl Lang {
     }
 }
 
-/// Caminho de imagem aceite: começa por `/media/`, sem `..`, `\`, espaços nem caracteres de
-/// controlo, até 512 caracteres.
-fn media_path(v: Option<&Value>) -> Option<String> {
-    let s = v?.as_str()?;
-    let ok = s.starts_with(MEDIA_PREFIX)
-        && s.chars().count() <= MAX_IMAGE_PATH_CHARS
-        && !s.contains("..")
-        && !s.contains('\\')
-        && !s.chars().any(|c| c.is_control() || c.is_whitespace());
-    ok.then(|| s.to_owned())
+/// URL público de uma variante: `cdn` + `/` + chave, se a chave for válida para o storage
+/// (`^[a-z0-9][a-z0-9/_-]{0,200}\.webp$`, sem `//` nem `..`). A chave validada não começa por `/`
+/// nem tem `:`, `?`, `#`, `%` ou espaços: o URL fica sempre no host de `cdn`, sem escape.
+fn cdn_url(cdn: &str, v: Option<&Value>) -> Option<String> {
+    let key = v?.as_str()?;
+    validate_key(key).ok()?;
+    Some(format!("{cdn}/{key}"))
 }
 
 /// Imagem do cartão.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct CardImage {
+    /// URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`).
     pub thumb: String,
+    /// URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`).
     pub card: String,
 }
 
 /// Imagem da página de produto.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProductImage {
+    /// URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`).
     pub thumb: String,
+    /// URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`).
     pub card: String,
+    /// URL absoluto https da imagem grande, no host da CDN (`CDN_PUBLIC_URL`).
     pub full: String,
 }
 
-/// Entradas válidas de `images` (lista de `{"thumb","card","full"}`), pela ordem.
-pub fn images(v: &Value) -> Vec<ProductImage> {
-    let Some(list) = v.as_array() else {
+/// Entradas válidas de `images` (lista de `{"thumb","card","full"}` com chaves do storage), pela
+/// ordem, já com o URL da CDN. `cdn` = `CDN_PUBLIC_URL` normalizado; `None` → lista vazia.
+pub fn images(v: &Value, cdn: Option<&str>) -> Vec<ProductImage> {
+    let (Some(cdn), Some(list)) = (cdn, v.as_array()) else {
         return Vec::new();
     };
     list.iter()
         .filter_map(|e| {
             Some(ProductImage {
-                thumb: media_path(e.get("thumb"))?,
-                card: media_path(e.get("card"))?,
-                full: media_path(e.get("full"))?,
+                thumb: cdn_url(cdn, e.get("thumb"))?,
+                card: cdn_url(cdn, e.get("card"))?,
+                full: cdn_url(cdn, e.get("full"))?,
             })
         })
         .collect()
 }
 
 /// A primeira imagem válida, para o cartão.
-fn card_image(v: &Value) -> Option<CardImage> {
-    images(v).into_iter().next().map(|i| CardImage {
+fn card_image(v: &Value, cdn: Option<&str>) -> Option<CardImage> {
+    images(v, cdn).into_iter().next().map(|i| CardImage {
         thumb: i.thumb,
         card: i.card,
     })
@@ -255,11 +255,12 @@ pub struct ProductCard {
 }
 
 impl ProductCard {
-    pub fn new(c: &PortalProductCard, lang: Lang) -> Self {
+    /// `cdn` = `CDN_PUBLIC_URL` (ver `images`).
+    pub fn new(c: &PortalProductCard, lang: Lang, cdn: Option<&str>) -> Self {
         Self {
             id: c.id,
             title: lang.text(&c.title),
-            image: card_image(&c.images),
+            image: card_image(&c.images, cdn),
             store: ProductStore {
                 slug: c.store.slug.clone(),
                 name: c.store.name.clone(),
@@ -338,8 +339,9 @@ pub struct Product {
 }
 
 impl Product {
-    /// `cats` = `categories()` do canal (vazio se o produto não tiver categoria).
-    pub fn new(p: &PortalProduct, cats: &[PortalCategory], lang: Lang) -> Self {
+    /// `cats` = `categories()` do canal (vazio se o produto não tiver categoria); `cdn` =
+    /// `CDN_PUBLIC_URL` (ver `images`).
+    pub fn new(p: &PortalProduct, cats: &[PortalCategory], lang: Lang, cdn: Option<&str>) -> Self {
         let breadcrumb = p
             .category_id
             .map(|id| breadcrumb(cats, id, lang))
@@ -348,7 +350,7 @@ impl Product {
         if let Some((cut, _)) = description.char_indices().nth(MAX_DESCRIPTION_CHARS) {
             description.truncate(cut);
         }
-        let images = images(&p.images);
+        let images = images(&p.images, cdn);
         Self {
             id: p.id,
             title: lang.text(&p.title),
@@ -452,26 +454,67 @@ mod tests {
         assert_eq!(pt.text(&json!("Pão")), "");
     }
 
+    const CDN: &str = "https://cdn.ptmarket.pt";
+
+    fn img(t: &str, c: &str, f: &str) -> Value {
+        json!({"thumb": t, "card": c, "full": f})
+    }
+
     #[test]
-    fn only_local_media_images_are_kept() {
-        let ok = json!({"thumb": "/media/a/t.webp", "card": "/media/a/c.webp", "full": "/media/a/f.webp"});
-        let v = json!([
-            {"thumb": "https://x.invalid/t.webp", "card": "/media/c", "full": "/media/f"},
-            {"thumb": "javascript:alert(1)", "card": "/media/c", "full": "/media/f"},
-            {"thumb": "/media/../etc", "card": "/media/c", "full": "/media/f"},
-            {"thumb": "//x.invalid/media/t", "card": "/media/c", "full": "/media/f"},
-            {"thumb": "/media/t", "card": "/media/c"},
-            {"thumb": "/media/t", "card": 3, "full": "/media/f"},
-            "/media/solta.webp",
-            ok,
-        ]);
-        let got = images(&v);
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].thumb, "/media/a/t.webp");
-        assert_eq!(
-            card_image(&v).map(|i| i.card),
-            Some("/media/a/c.webp".to_owned())
+    fn image_keys_become_cdn_urls_and_the_rest_is_ignored() {
+        let (t, c, f) = (
+            "p/0193/abc-thumb.webp",
+            "p/0193/abc-card.webp",
+            "p/0193/abc-full.webp",
         );
-        assert!(images(&json!({"thumb": "/media/t"})).is_empty());
+        let v = json!([
+            img("/media/a/t.webp", c, f),
+            img("https://x.invalid/t.webp", c, f),
+            img("javascript:alert(1)", c, f),
+            img("p/../etc.webp", c, f),
+            img("//x.invalid/t.webp", c, f),
+            img("p/a b.webp", c, f),
+            img("P/A.webp", c, f),
+            img("p/t.svg", c, f),
+            json!({"thumb": t, "card": c}),
+            json!({"thumb": t, "card": 3, "full": f}),
+            img(t, c, "https://x.invalid/f.webp"),
+            "p/solta.webp",
+            img(t, c, f),
+        ]);
+        let got = images(&v, Some(CDN));
+        assert_eq!(
+            got,
+            vec![ProductImage {
+                thumb: "https://cdn.ptmarket.pt/p/0193/abc-thumb.webp".to_owned(),
+                card: "https://cdn.ptmarket.pt/p/0193/abc-card.webp".to_owned(),
+                full: "https://cdn.ptmarket.pt/p/0193/abc-full.webp".to_owned(),
+            }]
+        );
+        assert_eq!(
+            card_image(&v, Some(CDN)).map(|i| i.card),
+            Some("https://cdn.ptmarket.pt/p/0193/abc-card.webp".to_owned())
+        );
+        // Com caminho na base (dev: edge em /media).
+        let dev = images(&json!([img(t, c, f)]), Some("https://localhost:3101/media"));
+        assert_eq!(
+            dev.first().map(|i| i.full.as_str()),
+            Some("https://localhost:3101/media/p/0193/abc-full.webp")
+        );
+        // Nunca outro host que não o da CDN.
+        assert!(
+            got.iter()
+                .flat_map(|i| [&i.thumb, &i.card, &i.full])
+                .all(|u| u.starts_with("https://cdn.ptmarket.pt/"))
+        );
+        assert!(images(&json!({"thumb": t}), Some(CDN)).is_empty());
+    }
+
+    #[test]
+    fn without_cdn_public_url_there_are_no_images() {
+        let v = json!([img("p/t.webp", "p/c.webp", "p/f.webp")]);
+        assert!(images(&v, None).is_empty());
+        assert_eq!(card_image(&v, None), None);
+        assert_eq!(images(&v, Some(CDN)).len(), 1);
     }
 }

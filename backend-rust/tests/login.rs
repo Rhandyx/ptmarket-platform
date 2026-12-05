@@ -193,6 +193,7 @@ impl Setup {
                 None,
                 Some(INTERNAL_TOKEN.to_owned().into()),
             )),
+            cdn_public_url: None,
         };
         let registration =
             Registration::new(Arc::new(FakeCaptcha), Arc::new(NoBreach), account_key())

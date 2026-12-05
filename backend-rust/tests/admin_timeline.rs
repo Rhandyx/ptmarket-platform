@@ -151,6 +151,7 @@ fn router(pool: &PgPool, ns: &str) -> anyhow::Result<Router> {
             Some(PLATFORM.to_owned()),
             Some(INTERNAL_TOKEN.to_owned().into()),
         )),
+        cdn_public_url: None,
     };
     let key = AccountKey::new(ACCOUNT_KEY.to_owned().into());
     let sessions =

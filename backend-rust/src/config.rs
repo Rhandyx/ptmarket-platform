@@ -117,6 +117,11 @@ pub struct Config {
     pub shutdown_grace: std::time::Duration,
     /// `STORAGE_DRIVER` (`none` por omissão | `local` | `s3`): storage da media pública.
     pub storage: StorageDriver,
+    /// `CDN_PUBLIC_URL` (ex.: `https://cdn.ptmarket.pt`), já normalizado sem barra final: base dos
+    /// URLs públicos das imagens (base + `/` + chave). Só `https`, host obrigatório, sem
+    /// credenciais, query nem fragmento; caminho opcional sem `..` nem `//`; até 200 caracteres.
+    /// Obrigatória em staging/production; em development/test, ausente → imagens não saem.
+    pub cdn_public_url: Option<String>,
 }
 
 /// Driver do storage da media pública (`STORAGE_DRIVER`).
@@ -273,6 +278,48 @@ fn s3_endpoint(v: &str, app_env: AppEnv) -> Result<String, ConfigError> {
         ));
     }
     Ok(u.as_str().trim_end_matches('/').to_owned())
+}
+
+const CDN_PUBLIC_URL: &str = "CDN_PUBLIC_URL";
+/// Máximo de caracteres de `CDN_PUBLIC_URL`.
+const MAX_CDN_URL_CHARS: usize = 200;
+
+/// `CDN_PUBLIC_URL`: ausente/vazia → `None`; senão validada e normalizada (sem barra final).
+fn cdn_public_url(raw: Option<String>) -> Result<Option<String>, ConfigError> {
+    const SHAPE: &str = "esperado https://host[:porta][/caminho], sem credenciais, query, \
+                         fragmento, .. nem //, até 200 caracteres";
+    let Some(v) = raw.filter(|v| !v.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let v = v.trim();
+    let invalid = || ConfigError::Invalid(CDN_PUBLIC_URL, SHAPE);
+    // Verificações no texto cru: o parser de URL resolve `..` e `%2e%2e` sozinho e esconderia-os.
+    let rest = v.strip_prefix("https://").ok_or_else(invalid)?;
+    let chars_ok = v
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._~/:[]".contains(c));
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if v.chars().count() > MAX_CDN_URL_CHARS
+        || !chars_ok
+        || rest.is_empty()
+        || rest.starts_with('/')
+        || rest.ends_with('/')
+        || rest.contains("//")
+        || rest.contains("..")
+    {
+        return Err(invalid());
+    }
+    let u = reqwest::Url::parse(v).map_err(|_| invalid())?;
+    let shape_ok = u.scheme() == "https"
+        && u.host_str().is_some_and(|h| !h.is_empty())
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none();
+    if !shape_ok {
+        return Err(invalid());
+    }
+    Ok(Some(u.as_str().trim_end_matches('/').to_owned()))
 }
 
 const SHUTDOWN_GRACE_SECS: &str = "SHUTDOWN_GRACE_SECS";
@@ -527,6 +574,7 @@ impl Config {
             totp_enc_keys_old: totp_enc_keys_old(get(TOTP_ENC_KEYS_OLD))?,
             shutdown_grace: shutdown_grace(get(SHUTDOWN_GRACE_SECS))?,
             storage: storage_driver(&get, app_env)?,
+            cdn_public_url: cdn_public_url(get(CDN_PUBLIC_URL))?,
         };
         if app_env.is_strict() {
             cfg.check_strict()?;
@@ -569,6 +617,12 @@ impl Config {
         if self.totp_enc_key.is_none() {
             return Err(ConfigError::Invalid(
                 TOTP_ENC_KEY,
+                "obrigatória em staging/production",
+            ));
+        }
+        if self.cdn_public_url.is_none() {
+            return Err(ConfigError::Invalid(
+                CDN_PUBLIC_URL,
                 "obrigatória em staging/production",
             ));
         }
@@ -901,7 +955,7 @@ mod tests {
         }
     }
 
-    const PROD: [(&str, &str); 12] = [
+    const PROD: [(&str, &str); 13] = [
         ("APP_ENV", "production"),
         ("DATABASE_PRIMARY_URL", "postgres://u:segredo1@h/db"),
         ("DATABASE_REPLICA_URL", "postgres://u:segredo1@h/db"),
@@ -920,6 +974,7 @@ mod tests {
             "TOTP_ENC_KEY",
             "dG90cC1lbmMta2V5LXNlZ3JlZG8tMzItYnl0ZXMtb2s=",
         ),
+        ("CDN_PUBLIC_URL", "https://cdn.ptmarket.pt"),
     ];
 
     fn err_of(v: &[(&str, &str)]) -> Option<String> {
@@ -972,6 +1027,7 @@ mod tests {
             "TURNSTILE_SECRET",
             "ACCOUNT_HASH_KEY",
             "TOTP_ENC_KEY",
+            "CDN_PUBLIC_URL",
         ] {
             let v: Vec<_> = PROD.iter().copied().filter(|(k, _)| *k != key).collect();
             let e = err_of(&v);
@@ -1177,6 +1233,67 @@ mod tests {
                 "{env_name}: {e}"
             );
             assert_no_s3_values(&e);
+        }
+    }
+
+    #[test]
+    fn cdn_public_url_https_only_normalized_and_validated() {
+        // Development/test: opcional.
+        assert!(Config::from_lookup(env(&OK)).is_ok_and(|c| c.cdn_public_url.is_none()));
+        for (raw, want) in [
+            ("https://cdn.ptmarket.pt/", "https://cdn.ptmarket.pt"),
+            ("https://cdn.ptmarket.pt", "https://cdn.ptmarket.pt"),
+            (
+                "https://localhost:3101/media",
+                "https://localhost:3101/media",
+            ),
+            (
+                "https://localhost:3101/media/",
+                "https://localhost:3101/media",
+            ),
+            (" https://CDN.ptmarket.pt ", "https://cdn.ptmarket.pt"),
+        ] {
+            let c = Config::from_lookup(env(&with(&PROD, &[("CDN_PUBLIC_URL", raw)])));
+            assert!(
+                c.as_ref()
+                    .is_ok_and(|c| c.cdn_public_url.as_deref() == Some(want)),
+                "{raw}: {:?}",
+                c.map(|c| c.cdn_public_url)
+            );
+        }
+        let long = format!("https://cdn.ptmarket.pt/{}", "a".repeat(180));
+        for bad in [
+            "http://cdn.ptmarket.pt",
+            "https://u:p@cdn.ptmarket.pt",
+            "https://@cdn.ptmarket.pt",
+            "https://cdn.ptmarket.pt/a/../b",
+            "https://cdn.ptmarket.pt/a/%2e%2e/b",
+            "https://cdn.ptmarket.pt?x=1",
+            "https://cdn.ptmarket.pt/#f",
+            "https://cdn.ptmarket.pt//media",
+            "https://cdn.ptmarket.pt/media//",
+            "https:///cdn.ptmarket.pt",
+            "https://",
+            "https://cdn.ptmarket.pt/a b",
+            "cdn.ptmarket.pt",
+            "//cdn.ptmarket.pt",
+            "javascript:alert(1)",
+            long.as_str(),
+        ] {
+            for base in [&OK[..], &PROD[..]] {
+                let mut v: Vec<(&str, &str)> = base.to_vec();
+                v.push(("CDN_PUBLIC_URL", bad));
+                let e = err_of(&v).unwrap_or_default();
+                assert!(e.contains("CDN_PUBLIC_URL"), "{bad}: {e}");
+            }
+        }
+        // Vazia ou ausente em staging/production → erro de arranque com o nome.
+        for e in ["production", "staging"] {
+            let v = with(&PROD, &[("APP_ENV", e), ("CDN_PUBLIC_URL", "")]);
+            assert!(
+                err_of(&v).is_some_and(|s| s.contains("CDN_PUBLIC_URL")),
+                "{e}"
+            );
         }
     }
 

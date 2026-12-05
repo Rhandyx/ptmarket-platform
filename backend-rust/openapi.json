@@ -2097,10 +2097,12 @@
         ],
         "properties": {
           "card": {
-            "type": "string"
+            "type": "string",
+            "description": "URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`)."
           },
           "thumb": {
-            "type": "string"
+            "type": "string",
+            "description": "URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`)."
           }
         }
       },
@@ -2793,13 +2795,16 @@
         ],
         "properties": {
           "card": {
-            "type": "string"
+            "type": "string",
+            "description": "URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`)."
           },
           "full": {
-            "type": "string"
+            "type": "string",
+            "description": "URL absoluto https da imagem grande, no host da CDN (`CDN_PUBLIC_URL`)."
           },
           "thumb": {
-            "type": "string"
+            "type": "string",
+            "description": "URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`)."
           }
         }
       },

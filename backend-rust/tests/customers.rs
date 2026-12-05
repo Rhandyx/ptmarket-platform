@@ -189,6 +189,7 @@ fn state(app: &PgPool) -> anyhow::Result<AppState> {
             None,
             Some(INTERNAL_TOKEN.to_owned().into()),
         )),
+        cdn_public_url: None,
     })
 }
 

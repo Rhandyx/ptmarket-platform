@@ -56,6 +56,8 @@ const SKU: &str = "SKU-SEGREDO-0405";
 const NP: &str = "nacional-pt.ptmarket.invalid";
 const CA: &str = "canal-a.ptmarket.invalid";
 const CB: &str = "canal-b.ptmarket.invalid";
+/// `CDN_PUBLIC_URL` do teste (já normalizado): as imagens saem como `CDN/<chave>`.
+const CDN: &str = "https://cdn.ptmarket.invalid";
 
 /// Chaves que nunca podem aparecer (em qualquer nível) no JSON das rotas.
 const FORBIDDEN_KEYS: [&str; 10] = [
@@ -109,6 +111,7 @@ fn router(app: &PgPool, ns: &str, redis_url: &str) -> anyhow::Result<Router> {
             Some(ADMIN_HOST.to_owned()),
             Some(TOKEN.to_owned().into()),
         )),
+        cdn_public_url: Some(Arc::from(CDN)),
     };
     let sessions = Sessions::for_tests(app.clone(), redis()?, CSRF_KEY.to_owned().into(), ns, None);
     let audit = AuditLayerState::for_tests(
@@ -380,10 +383,12 @@ async fn world(opts: &PoolOptions<Postgres>, conn: &PgConnectOptions) -> anyhow:
     sponsor(&app, &s1, junta_j).await?;
     sponsor(&app, &s2, camara_b).await?;
     let images = json!([
-        {"thumb": "https://evil.invalid/t.webp", "card": "/media/x/c.webp", "full": "/media/x/f.webp"},
-        {"thumb": "javascript:alert(1)", "card": "/media/x/c.webp", "full": "/media/x/f.webp"},
+        {"thumb": "https://evil.invalid/t.webp", "card": "p/x/c.webp", "full": "p/x/f.webp"},
+        {"thumb": "javascript:alert(1)", "card": "p/x/c.webp", "full": "p/x/f.webp"},
         {"thumb": "/media/p1/t.webp", "card": "/media/p1/c.webp", "full": "/media/p1/f.webp"},
-        {"thumb": "/media/p1/t2.webp", "card": "javascript:alert(1)", "full": "/media/p1/f2.webp"}
+        {"thumb": "//evil.invalid/t.webp", "card": "p/x/c.webp", "full": "p/x/f.webp"},
+        {"thumb": "p/p1/t.webp", "card": "p/p1/c.webp", "full": "p/p1/f.webp"},
+        {"thumb": "p/p1/t2.webp", "card": "javascript:alert(1)", "full": "p/p1/f2.webp"}
     ]);
     let (p1, v1) = seed_product(
         &app,
@@ -543,8 +548,13 @@ fn assert_clean(label: &str, v: &Value) {
             "{label}: valor secreto {n}"
         );
     }
-    for secret in [IBAN, SKU, "javascript:", "https://"] {
+    for secret in [IBAN, SKU, "javascript:", "evil.invalid", "/media/"] {
         assert!(!text.contains(secret), "{label}: {secret}");
+    }
+    // Os únicos URLs absolutos são os das imagens, no host da CDN.
+    let cdn = format!("{CDN}/");
+    for (i, _) in text.match_indices("https://") {
+        assert!(text[i..].starts_with(&cdn), "{label}: URL fora da CDN");
     }
 }
 
@@ -708,7 +718,7 @@ async fn json_has_no_secrets_integer_money_omnibus_and_art53(
     assert_eq!(c1["in_stock"], true);
     assert_eq!(
         c1["image"],
-        json!({"thumb": "/media/p1/t.webp", "card": "/media/p1/c.webp"})
+        json!({"thumb": format!("{CDN}/p/p1/t.webp"), "card": format!("{CDN}/p/p1/c.webp")})
     );
     let mut keys: Vec<&str> = c1
         .as_object()
@@ -752,7 +762,21 @@ async fn json_has_no_secrets_integer_money_omnibus_and_art53(
     let p = w.ok(NP, &format!("/api/v1/catalog/products/{p1}")).await?;
     assert_eq!(
         p["images"],
-        json!([{"thumb": "/media/p1/t.webp", "card": "/media/p1/c.webp", "full": "/media/p1/f.webp"}])
+        json!([{
+            "thumb": format!("{CDN}/p/p1/t.webp"),
+            "card": format!("{CDN}/p/p1/c.webp"),
+            "full": format!("{CDN}/p/p1/f.webp"),
+        }])
+    );
+    assert_eq!(
+        p["image"],
+        json!({"thumb": format!("{CDN}/p/p1/t.webp"), "card": format!("{CDN}/p/p1/c.webp")})
+    );
+    // O mesmo produto pedido noutro canal continua 404 (anti-IDOR intacto com a CDN).
+    assert_eq!(
+        w.status(CB, &format!("/api/v1/catalog/products/{p1}"))
+            .await?,
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         p["description"].as_str().map(|d| d.chars().count()),

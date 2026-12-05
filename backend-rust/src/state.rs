@@ -21,6 +21,9 @@ pub struct AppState {
     /// Resolve o tenant pelo `Host` (cache partilhada entre pedidos; lê da réplica; travão a hosts
     /// desconhecidos por IP no Redis, com falha aberta).
     pub hosts: Arc<HostResolver>,
+    /// `CDN_PUBLIC_URL` validado, sem barra final: base dos URLs das imagens do catálogo. `None`
+    /// (só development/test) → as listas de imagens saem vazias.
+    pub cdn_public_url: Option<Arc<str>>,
 }
 
 impl AppState {
@@ -54,6 +57,7 @@ impl AppState {
             // STORAGE_DRIVER (cartão 05/06): none | local | s3; sem E/S de rede no arranque.
             storage: crate::storage::from_driver(&cfg.storage)?,
             hosts: Arc::new(hosts),
+            cdn_public_url: cfg.cdn_public_url.as_deref().map(Arc::from),
         })
     }
 }
