@@ -294,3 +294,72 @@ As rotas são as da produção: `caddy/Caddyfile` + `caddy/routes.caddy` (comuns
 - **CDN de dev:** `/media/<chave>.webp` serve a pasta `MEDIA_LOCAL_ROOT` (por omissão `storage/media` na raiz do repo, que está no `.gitignore`), montada só de leitura. É a mesma pasta que o `STORAGE_LOCAL_ROOT` da API (cartão 06; caminho absoluto). Só aceita chaves `[a-z0-9][a-z0-9/_-]*.webp`, só GET/HEAD, sem listagem e com `nosniff`. Na API: `CDN_PUBLIC_URL=https://localhost:3101/media`. Em produção `/media/*` dá 404: as imagens saem de `https://cdn.ptmarket.pt`.
 - **Prova:** `infra/scripts/tests/edge-dev-test.sh` dá `OK: host ip token health 5xx media` (~50 s, dos quais 15 s são a espera do 5xx). Usa rede, ecos e edge descartáveis e não toca no edge do compose. Se mudar o `<style>` da página 5xx, atualizar o hash da CSP em `routes.caddy` (o teste falha se não coincidirem).
 - **Produção (cartões 14/16):** o Next nunca é publicado no host, só o Caddy o alcança. A `TRUSTED_PROXY_CIDRS` da API contém só a rede ou o IP do Next e do Caddy. `EDGE_TRUSTED_PROXIES` contém só os CIDRs da Cloudflare, atualizados periodicamente. O deploy falha se estiver vazio: vazio não é inseguro, mas dava a todos os visitantes o IP da Cloudflare. A origem só aceita esses CIDRs (firewall na cadeia `DOCKER-USER`) e Authenticated Origin Pulls (mTLS). HSTS na página 5xx fica no site de produção.
+
+## PostgreSQL de produção: WAL, replicação e donos (épico 05/09)
+`compose/postgres.yml` (primário **ou** standby, o mesmo ficheiro) + `postgres/conf/prod.conf` (config_file) +
+`postgres/conf/pg_hba.prod.conf` (modelo). Imagem: a mesma `postgres/Dockerfile`. A 5432 nunca é publicada.
+- **Rede:** aplicações e migrations pela rede interna `data` (as migrations ligam direto como migrator, nunca pelo
+  PgBouncer); replicação pela rede externa `replication` (ponta do túnel WireGuard, criada fora deste ficheiro).
+  **Dívida (cartões 14/16):** o encaminhamento do túnel WireGuard até à rede `replication`.
+  `listen_addresses` = os dois IPs fixos do contentor. Variáveis no topo do compose; ficheiro de ambiente do VPS
+  nunca versionado.
+- **pg_hba:** superuser só pelo socket (`peer`, `docker exec -u postgres`); app/worker/migrator só `hostssl` de
+  `PTM_PG_DATA_SUBNET` (scram); replicação só `hostssl replication ptmarket_replicator PTM_PG_REPLICATION_CIDR`.
+  O entrypoint valida os CIDRs (IPv4, octetos ≤ 255; replicação só /24 a /32) e recusa `trust` e `0.0.0.0/0`/`::/0`.
+  **Dívida (cartões 10/14):** os clientes (API, worker, migrations, PgBouncer) ligam com `sslmode=verify-full` e o
+  `ca.crt`.
+- **Contentor:** `cap_drop: ALL` + só CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID (entrypoint oficial) e
+  `no-new-privileges`. O standby não leva as passwords do init (`${VAR:-}`). **Dívida (cartão 14):** o `init/` ler
+  `*_FILE`/Docker secrets e `\getenv` em vez de `psql -v` (hoje as passwords passam no argv do psql do init).
+- **TLS:** `PTM_PG_TLS_DIR` (sem `:`) com `server.crt`, `server.key` e `ca.crt` (o mesmo nos dois nós: na promoção
+  trocam de papel); copiados para o tmpfs `/run/ptm-pg`. O standby liga com `sslmode=verify-full`.
+- **Logs:** jsonlog em `$PGDATA/log/postgresql-<dia>.json`, um por dia da semana, reescrito ao fim de 7 dias
+  (`log_rotation_age=1d`, `log_rotation_size=100MB`; a rotação por tamanho não trunca, por isso não é teto rígido).
+- **WAL:** `wal_level=replica`, 5 senders/5 slots, `wal_keep_size=1GB`, `archive_mode=on` com
+  `archive_command='/bin/true'` até ao cartão 11 (o `archive_mode` exige reinício, por isso já nasce ligado).
+  `max_slot_wal_keep_size=8GB`: passado o teto, o slot de um standby parado é invalidado (o disco não enche) e esse
+  standby volta a ser inicializado com `pg-standby-init.sh`.
+- **Primário, 1.º arranque (ordem):** init (`up -d --wait`: o `postgres/init/` cria papéis, pgaudit e caixa
+  negra) → `bootstrap/prod-hardening.sql` → migrations (migrator, ligação direta) → `bootstrap/event-triggers.sql`,
+  todos como superuser exceto as migrations. O `bootstrap/replication.sql` corre em qualquer ponto depois do init.
+  - `prod-hardening.sql` (`psql -d ptmarket`, uma transação, idempotente): cria `btree_gist` e `unaccent` em `public`
+    (sem ser dono da BD o migrator não as cria; 0031 e 0040), passa a BD para o dono `postgres`, tira o CREATEDB ao
+    migrator e falha se algum papel com LOGIN, além do `postgres` e do replicator, tiver SUPERUSER, BYPASSRLS,
+    CREATEDB ou REPLICATION, ou CREATEROLE sem ser o `ptmarket_migrator`; e se algum papel com LOGIN, além do
+    `postgres`, for membro (direto ou herdado) de `pg_execute_server_program`, `pg_read_server_files`,
+    `pg_write_server_files`, `pg_read_all_data`, `pg_write_all_data`, `pg_signal_backend` ou
+    `pg_create_subscription`. O migrator mantém o CREATEROLE porque as migrations 0017/0021/0024/0040 criam papéis;
+    no PG 16+ não dá SUPERUSER/BYPASSRLS/REPLICATION e só administra os papéis que criou.
+    `docker exec -i -u postgres <c> psql -X -q -v ON_ERROR_STOP=1 -d ptmarket -f - < infra/postgres/bootstrap/prod-hardening.sql`
+  - `replication.sql`: papel `ptmarket_replicator` LOGIN REPLICATION e nada mais; password **só** do ambiente
+    (`PTM_PG_REPLICATOR_PASSWORD`, `\getenv`, mínimo 32 caracteres); o pgaudit regista `PASSWORD <REDACTED>`.
+    `docker exec -i -u postgres -e PTM_PG_REPLICATOR_PASSWORD <c> psql -X -q -v ON_ERROR_STOP=1 -d postgres -f - < infra/postgres/bootstrap/replication.sql`
+- **Standby (outro VPS):** volume vazio e `infra/scripts/pg-standby-init.sh` (variáveis no topo:
+  `pg_basebackup -R -X stream -C -S <slot>`, TLS verify-full, password no `~/.pgpass` do volume, nunca no
+  `primary_conninfo`), depois o mesmo `up -d --wait`. Papéis, selagem da caixa negra, event triggers e histórico
+  Omnibus vêm na cópia física: nada se reaplica à mão.
+- **Promoção (sem split-brain):**
+  1. Vedação, obrigatória, no VPS do primário antigo: `PTM_PG_CONTAINER=<contentor> infra/scripts/pg-fence.sh`
+     (tira o restart, pára o contentor e escreve `PTM_FENCED` com a data na raiz do PGDATA; com ele o compose sai
+     com 64 e nem `docker compose up` nem `restart: unless-stopped` o reabrem). Cortar o túnel **não** é vedação:
+     o primário antigo continuava a aceitar escritas das aplicações do seu VPS. Se o `pg-fence.sh` falhar a
+     escrever o marcador, o contentor fica parado sem ele: `docker rm -f` do contentor e `docker volume rm` do volume
+     antes de qualquer `compose up`. **VPS sem resposta:** antes de promover, destruí-lo no fornecedor, desanexar-lhe
+     o disco ou apagar o PGDATA em modo rescue. Nunca basta desligá-lo (ao voltar, o docker reabre-o).
+  2. No VPS do standby: `PTM_PG_OLD_PRIMARY_FENCED=yes PTM_PG_CONTAINER=<contentor> infra/scripts/pg-promote.sh`
+     (recusa sem a confirmação; `pg_promote(true, 60)`, depois `ALTER SYSTEM RESET primary_conninfo` e
+     `primary_slot_name` + reload; imprime uma linha JSON com hora, contentor, LSN e timeline para o registo).
+  3. Apontar as aplicações para o novo primário. O antigo só volta como standby novo: `docker rm` do contentor
+     antigo e `PTM_PG_WIPE_FENCED=yes infra/scripts/pg-standby-init.sh` com o volume dele (apaga o PGDATA vedado: as
+     escritas divergentes do primário antigo perdem-se; recusa se houver qualquer contentor, em qualquer estado,
+     associado ao volume). Um slot sem standby retém WAL
+     (até ao teto de 8GB): apagá-lo (`SELECT pg_drop_replication_slot('<slot>')`).
+- **Prova:** `infra/scripts/tests/pg-replication-test.sh` dá `OK: replica promote chain hba` (~15 s com a imagem em
+  cache), com projetos compose descartáveis (`ptm-repl-test-*`) e passwords só no ambiente: compose recusa
+  `10.0.0.0/8` e o 1.º arranque do primário sem passwords; `replication.sql` recusa password curta; `prod-hardening.sql` recusa LOGIN BYPASSRLS e membro
+  herdado de `pg_execute_server_program` sem aplicar nada, depois passa; todas as migrations (TLS) e o
+  `event-triggers.sql` com ele aplicado; linha do primário no standby; recusas do pg_hba (outro papel, sem TLS,
+  ligação normal, fora do CIDR, aplicação sem TLS); `pg-promote.sh` recusa sem vedação; o primário vedado sai com
+  64; promoção, promovido sem `primary_conninfo`, escrita, `audit_verify_chain` sem quebras, event triggers; o
+  antigo primário volta como standby do promovido. Só o primário usa um override temporário (rede `data` não
+  interna + porta em 127.0.0.1) para o `sqlx` do host.

@@ -13,3 +13,4 @@ paths:
 - Toda a FK tem índice. `ON DELETE` explícito.
 - Testar: `sqlx migrate run` numa BD limpa + rollback mental documentado no topo da migration.
 - Expand & contract (épico 05/01): migrations > 0040 só aditivas; DROP/RENAME/SET NOT NULL/ALTER TYPE/REVOKE exigem na 1.ª linha `-- contract: <o que sai>; expandido em <NNNN>; sem uso desde <commit>`, numa release posterior ao expand; nunca em `product_price_history`. Runbook `docs/runbooks/migrations-expand-contract.md`; verificar com `infra/scripts/check-migration-compat.sh migrations`.
+- Extensões (épico 05/09): em produção o migrator não é dono da BD e não tem CREATEDB, por isso não consegue criar extensões. Uma extensão nova entra em `infra/postgres/bootstrap/prod-hardening.sql` (`CREATE EXTENSION IF NOT EXISTS`, criada pelo superuser) e a migration usa também `IF NOT EXISTS`. Uma migration nunca muda o dono da BD nem atributos de papéis.
