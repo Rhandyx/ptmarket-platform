@@ -71,6 +71,8 @@ fn build(state: AppState, trusted: TrustedProxies, sessions: Option<Sessions>) -
     let app = Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
+        .route("/health/live", get(health::health_live))
+        .route("/health/ready", get(health::health_ready))
         .merge(api(state.clone(), audit, sessions))
         .with_state(state);
     with_edge_layers(app)

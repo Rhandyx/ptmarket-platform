@@ -1925,6 +1925,55 @@
         }
       }
     },
+    "/health/live": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness: sem BD, Redis nem storage; nunca 503 (nem em paragem).",
+        "operationId": "health_live",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readiness: Postgres (primária e réplica), Redis e storage em paralelo; 503 se algum falhar\nou em paragem. Não tira a API do tráfego: serve deploy, compose e monitor.",
+        "operationId": "health_ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -2833,6 +2882,41 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReadyBody": {
+        "type": "object",
+        "required": [
+          "status",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/ReadyChecks"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "ReadyChecks": {
+        "type": "object",
+        "description": "Corpo de `/health/ready`: só as palavras fixas `ok`, `fail`, `skipped`.",
+        "required": [
+          "postgres",
+          "redis",
+          "storage"
+        ],
+        "properties": {
+          "postgres": {
+            "type": "string"
+          },
+          "redis": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          }
+        }
       },
       "RegisterAccepted": {
         "type": "object",

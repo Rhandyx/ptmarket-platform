@@ -9,6 +9,8 @@ use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
     paths(
         health::healthz,
         health::readyz,
+        health::health_live,
+        health::health_ready,
         tenancy::http::tenant_info,
         identity::http::session_status,
         identity::http::logout,
