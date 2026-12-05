@@ -60,6 +60,12 @@ hkdf = "=0.13.0"
 # Passkeys de staff (WebAuthn; cartão 02/21). Estado da cerimónia serializado para o Redis.
 webauthn-rs = { version = "=0.6.2", features = ["danger-allow-state-serialisation", "conditional-ui"] }
 rusty-s3 = { version = "=0.12.0", default-features = false, features = ["rustcrypto"] }
+# Media (épico 05, cartão 07): descodificação em Rust puro, só JPEG/PNG/WebP (sem GIF, TIFF, AVIF…).
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Media (cartão 07): encoder WebP com perdas (libwebp em C via libwebp-sys 0.9.6, ligação estática).
+# Cartão 13: o builder Docker precisa de gcc (Debian) / build-base (Alpine); o runtime não.
+# O libwebp só recebe RGB(A) nosso, nunca bytes do utilizador (o descodificador dele não é usado).
+webp = { version = "=0.3.1", default-features = false }
 
 [features]
 # Construtores só para testes (ex.: TenantId::for_tests); ligado apenas pela dev-dependency abaixo,
