@@ -503,3 +503,54 @@ func TestParseHit(t *testing.T) {
 		}
 	}
 }
+
+// Cartão 05/12: FlushOpen fecha já a janela em curso e envia o resumo; canal a falhar → fica pendente;
+// depois de sair não se repete e o alerta seguinte abre uma janela nova (sai um a um).
+func TestThrottleFlushOpen(t *testing.T) {
+	e := newThrottleEnv(t)
+	ctx := context.Background()
+	next := &fakeAlerter{}
+	th := e.throttle(next)
+	th.Limit, th.Window = 1, time.Minute
+	for i := range 3 {
+		if err := th.Notify(ctx, Alert{Kind: "k", TenantID: tenantK, EventID: eventN(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending := func() int64 {
+		t.Helper()
+		n, err := e.rdb.ZCard(ctx, th.key("pending")).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := th.Flush(ctx); err != nil || len(next.kinds("k")) != 1 || pending() != 1 {
+		t.Fatalf("o Flush normal não fecha janelas em curso: %v", err)
+	}
+	next.mu.Lock()
+	next.err = errors.New("canal em baixo")
+	next.mu.Unlock()
+	if err := th.FlushOpen(ctx); err == nil || pending() != 1 {
+		t.Fatal("canal a falhar: esperado erro e a janela pendente")
+	}
+	next.mu.Lock()
+	next.err = nil
+	next.mu.Unlock()
+	if err := th.FlushOpen(ctx); err != nil || pending() != 0 {
+		t.Fatalf("fecho antecipado: %v", err)
+	}
+	if err := th.FlushOpen(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := next.kinds("k")
+	if len(got) != 3 || !strings.Contains(got[2].Summary, "mais 2 alerta(s)") {
+		t.Fatalf("esperado 1 um a um + 1 falhado + 1 resumo: %+v", got)
+	}
+	if err := th.Notify(ctx, Alert{Kind: "k", TenantID: tenantK, EventID: eventN(9)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := next.kinds("k"); len(got) != 4 || got[3].EventID != eventN(9) {
+		t.Fatal("depois do fecho, o alerta seguinte abre uma janela nova e sai um a um")
+	}
+}

@@ -596,6 +596,47 @@ func (t *Throttle) flushOne(ctx context.Context, member string) error {
 	return nil
 }
 
+// throttleCloseCur: fecha a janela em curso só se ainda for a do membro (o alerta seguinte abre outra).
+// KEYS[1] = cur; ARGV[1] = início da janela do membro.
+var throttleCloseCur = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+`)
+
+// FlushOpen (drain-check --flush-alerts, cartão 05/12): fecho antecipado. Todas as janelas com resumo por
+// enviar, em curso ou já fechadas, fecham já e o resumo sai agora. Mesmo claim e mesma regra de falha do
+// Flush (falhou → o membro fica em pending e sai num Flush seguinte). O worker em serviço não usa isto.
+func (t *Throttle) FlushOpen(ctx context.Context) error {
+	if t.Next == nil {
+		return errors.New("alerta: Throttle sem destino")
+	}
+	if t.Redis == nil {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, throttleRedisTimeout)
+	members, err := t.Redis.ZRange(rctx, t.key("pending"), 0, -1).Result()
+	cancel()
+	if err != nil {
+		return errors.New("resumos de alertas: Redis indisponível")
+	}
+	var errs []error
+	for _, m := range members {
+		if parts := strings.Split(m, "|"); len(parts) == 3 {
+			cctx, ccancel := context.WithTimeout(ctx, throttleRedisTimeout)
+			cerr := throttleCloseCur.Run(cctx, t.Redis, []string{t.key("cur:", parts[0], "|", parts[1])}, parts[2]).Err()
+			ccancel()
+			if cerr != nil {
+				errs = append(errs, errors.New("resumo de alertas: Redis indisponível"))
+				continue
+			}
+		}
+		if err := t.flushOne(ctx, m); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (t *Throttle) release(ctx context.Context, claim string) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), throttleRedisTimeout)
 	defer cancel()
