@@ -1,6 +1,9 @@
 //! Configuração a partir do ambiente. Segredos em `SecretString`; nunca impressos.
 
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    path::{Component, Path, PathBuf},
+};
 
 use ipnet::IpNet;
 use secrecy::{ExposeSecret, SecretString};
@@ -112,6 +115,164 @@ pub struct Config {
     pub totp_enc_keys_old: Vec<SecretString>,
     /// `SHUTDOWN_GRACE_SECS` (1–120, omissão 25): tempo máximo a esperar pelos pedidos em curso no SIGTERM.
     pub shutdown_grace: std::time::Duration,
+    /// `STORAGE_DRIVER` (`none` por omissão | `local` | `s3`): storage da media pública.
+    pub storage: StorageDriver,
+}
+
+/// Driver do storage da media pública (`STORAGE_DRIVER`).
+#[derive(Debug, Clone)]
+pub enum StorageDriver {
+    /// `none` (omissão): `NullStorage`; uploads indisponíveis.
+    None,
+    /// `local` (só development/test): `STORAGE_LOCAL_ROOT`, pasta absoluta servida pelo edge de
+    /// dev em `/media/*`.
+    Local { root: PathBuf },
+    /// `s3`: qualquer S3 compatível (R2 em produção), path-style.
+    S3(S3Settings),
+}
+
+/// `S3_*` do driver `s3`. As credenciais só saem daqui para o cliente S3.
+#[derive(Debug, Clone)]
+pub struct S3Settings {
+    /// `S3_ENDPOINT`: `https://…` (só `https` em staging/production), sem caminho, sem `/` final.
+    pub endpoint: String,
+    /// `S3_REGION` (R2 = `auto`).
+    pub region: String,
+    /// `S3_BUCKET`.
+    pub bucket: String,
+    /// `S3_ACCESS_KEY`.
+    pub access_key: SecretString,
+    /// `S3_SECRET_KEY`.
+    pub secret_key: SecretString,
+    /// Aceitar `http://` no endpoint: só em development/test (Versity de dev).
+    pub allow_http: bool,
+}
+
+const STORAGE_DRIVER: &str = "STORAGE_DRIVER";
+const STORAGE_LOCAL_ROOT: &str = "STORAGE_LOCAL_ROOT";
+const S3_ENDPOINT: &str = "S3_ENDPOINT";
+const S3_REGION: &str = "S3_REGION";
+const S3_BUCKET: &str = "S3_BUCKET";
+const S3_ACCESS_KEY: &str = "S3_ACCESS_KEY";
+const S3_SECRET_KEY: &str = "S3_SECRET_KEY";
+
+fn required(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<String, ConfigError> {
+    get(key)
+        .filter(|v| !v.trim().is_empty())
+        .ok_or(ConfigError::Missing(key))
+}
+
+fn storage_driver(
+    get: &impl Fn(&str) -> Option<String>,
+    app_env: AppEnv,
+) -> Result<StorageDriver, ConfigError> {
+    match get(STORAGE_DRIVER).as_deref().map(str::trim) {
+        None | Some("") | Some("none") => Ok(StorageDriver::None),
+        Some("local") if app_env.is_strict() => Err(ConfigError::Invalid(
+            STORAGE_DRIVER,
+            "local só em development/test; em staging/production use s3",
+        )),
+        Some("local") => storage_local_root(&required(get, STORAGE_LOCAL_ROOT)?),
+        Some("s3") => Ok(StorageDriver::S3(s3_settings(get, app_env)?)),
+        Some(_) => Err(ConfigError::Invalid(STORAGE_DRIVER, "none | local | s3")),
+    }
+}
+
+fn storage_local_root(v: &str) -> Result<StorageDriver, ConfigError> {
+    let p = Path::new(v);
+    if !p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(ConfigError::Invalid(
+            STORAGE_LOCAL_ROOT,
+            "esperada pasta absoluta, sem ..",
+        ));
+    }
+    Ok(StorageDriver::Local {
+        root: p.to_path_buf(),
+    })
+}
+
+fn s3_settings(
+    get: &impl Fn(&str) -> Option<String>,
+    app_env: AppEnv,
+) -> Result<S3Settings, ConfigError> {
+    let endpoint = s3_endpoint(&required(get, S3_ENDPOINT)?, app_env)?;
+    let region = required(get, S3_REGION)?;
+    if region.len() > 64
+        || !region
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(ConfigError::Invalid(
+            S3_REGION,
+            "só a-z, 0-9 e -, ex.: auto",
+        ));
+    }
+    let bucket = required(get, S3_BUCKET)?;
+    let b = bucket.as_bytes();
+    let edge_ok = |c: Option<&u8>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !(3..=63).contains(&b.len())
+        || !edge_ok(b.first())
+        || !edge_ok(b.last())
+        || !b
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'.')
+    {
+        return Err(ConfigError::Invalid(
+            S3_BUCKET,
+            "nome de bucket S3: 3 a 63 de a-z, 0-9, - e .",
+        ));
+    }
+    Ok(S3Settings {
+        endpoint,
+        region,
+        bucket,
+        access_key: s3_credential(get, S3_ACCESS_KEY)?,
+        secret_key: s3_credential(get, S3_SECRET_KEY)?,
+        allow_http: !app_env.is_strict(),
+    })
+}
+
+fn s3_credential(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &'static str,
+) -> Result<SecretString, ConfigError> {
+    let v = SecretString::from(get(key).unwrap_or_default());
+    let s = v.expose_secret();
+    if s.is_empty() {
+        return Err(ConfigError::Missing(key));
+    }
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ConfigError::Invalid(
+            key,
+            "sem espaços nem caracteres de controlo",
+        ));
+    }
+    Ok(v)
+}
+
+fn s3_endpoint(v: &str, app_env: AppEnv) -> Result<String, ConfigError> {
+    const SHAPE: &str = "esperado URL http(s)://host[:porta], sem caminho nem credenciais";
+    let u = reqwest::Url::parse(v.trim()).map_err(|_| ConfigError::Invalid(S3_ENDPOINT, SHAPE))?;
+    let shape_ok = matches!(u.scheme(), "http" | "https")
+        && u.host_str().is_some_and(|h| !h.is_empty())
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && u.path() == "/";
+    if !shape_ok {
+        return Err(ConfigError::Invalid(S3_ENDPOINT, SHAPE));
+    }
+    if app_env.is_strict() && u.scheme() != "https" {
+        return Err(ConfigError::Invalid(
+            S3_ENDPOINT,
+            "só https:// em staging/production",
+        ));
+    }
+    Ok(u.as_str().trim_end_matches('/').to_owned())
 }
 
 const SHUTDOWN_GRACE_SECS: &str = "SHUTDOWN_GRACE_SECS";
@@ -365,6 +526,7 @@ impl Config {
             totp_enc_key: totp_enc_key(get(TOTP_ENC_KEY))?,
             totp_enc_keys_old: totp_enc_keys_old(get(TOTP_ENC_KEYS_OLD))?,
             shutdown_grace: shutdown_grace(get(SHUTDOWN_GRACE_SECS))?,
+            storage: storage_driver(&get, app_env)?,
         };
         if app_env.is_strict() {
             cfg.check_strict()?;
@@ -840,6 +1002,182 @@ mod tests {
         let mut v = OK.to_vec();
         v.push(("TURNSTILE_SECRET", "1x0000000000000000000000000000000AA"));
         assert!(Config::from_lookup(env(&v)).is_ok());
+    }
+
+    const S3_OK: [(&str, &str); 6] = [
+        ("STORAGE_DRIVER", "s3"),
+        ("S3_ENDPOINT", "https://conta.r2.cloudflarestorage.com"),
+        ("S3_REGION", "auto"),
+        ("S3_BUCKET", "ptmarket-media"),
+        ("S3_ACCESS_KEY", "acesso-segredo-s3"),
+        ("S3_SECRET_KEY", "chave-segredo-s3"),
+    ];
+
+    fn with(
+        base: &[(&'static str, &'static str)],
+        extra: &[(&'static str, &'static str)],
+    ) -> Vec<(&'static str, &'static str)> {
+        let mut v: Vec<_> = base
+            .iter()
+            .copied()
+            .filter(|(k, _)| !extra.iter().any(|(e, _)| e == k))
+            .collect();
+        v.extend_from_slice(extra);
+        v
+    }
+
+    fn assert_no_s3_values(e: &str) {
+        for leak in [
+            "acesso-segredo",
+            "chave-segredo",
+            "cloudflarestorage",
+            "ptmarket-media",
+            "/tmp",
+        ] {
+            assert!(!e.contains(leak), "{e}: {leak}");
+        }
+    }
+
+    #[test]
+    fn storage_driver_default_none_and_unknown_rejected() {
+        assert!(
+            Config::from_lookup(env(&OK)).is_ok_and(|c| matches!(c.storage, StorageDriver::None))
+        );
+        let v = with(&OK, &[("STORAGE_DRIVER", "none")]);
+        assert!(
+            Config::from_lookup(env(&v)).is_ok_and(|c| matches!(c.storage, StorageDriver::None))
+        );
+        for bad in ["S3", "minio", "r2", "Local"] {
+            let v = with(&OK, &[("STORAGE_DRIVER", bad)]);
+            let e = err_of(&v);
+            assert!(
+                e.as_deref().is_some_and(
+                    |s| s.contains("STORAGE_DRIVER") && s.contains("none | local | s3")
+                ),
+                "{bad}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn storage_s3_each_missing_named_without_values() {
+        let v = with(&OK, &S3_OK);
+        let c = Config::from_lookup(env(&v));
+        assert!(
+            c.as_ref()
+                .is_ok_and(|c| matches!(&c.storage, StorageDriver::S3(s)
+            if s.endpoint == "https://conta.r2.cloudflarestorage.com" && s.region == "auto"))
+        );
+        let dbg = format!("{c:?}");
+        assert!(
+            !dbg.contains("chave-segredo-s3") && !dbg.contains("acesso-segredo-s3"),
+            "{dbg}"
+        );
+        for key in [
+            "S3_ENDPOINT",
+            "S3_REGION",
+            "S3_BUCKET",
+            "S3_ACCESS_KEY",
+            "S3_SECRET_KEY",
+        ] {
+            let v: Vec<_> = v.iter().copied().filter(|(k, _)| *k != key).collect();
+            let e = err_of(&v).unwrap_or_default();
+            assert_eq!(e, format!("variável de ambiente em falta: {key}"));
+            let v2 = with(&v, &[(key, "")]);
+            assert!(err_of(&v2).is_some_and(|s| s.contains(key)), "{key} vazio");
+        }
+        for (key, bad) in [
+            ("S3_ENDPOINT", "ftp://conta.r2.cloudflarestorage.com"),
+            (
+                "S3_ENDPOINT",
+                "https://u:acesso-segredo@conta.r2.cloudflarestorage.com",
+            ),
+            (
+                "S3_ENDPOINT",
+                "https://conta.r2.cloudflarestorage.com/ptmarket-media",
+            ),
+            ("S3_ENDPOINT", "https://conta.r2.cloudflarestorage.com?x=1"),
+            ("S3_ENDPOINT", "conta.r2.cloudflarestorage.com"),
+            ("S3_REGION", "Auto Region"),
+            ("S3_BUCKET", "Ptmarket-media"),
+            ("S3_BUCKET", "ptmarket-media-"),
+            ("S3_BUCKET", "pt"),
+            ("S3_ACCESS_KEY", "acesso-segredo s3"),
+            ("S3_SECRET_KEY", "chave-segredo\ns3"),
+        ] {
+            let e = err_of(&with(&v, &[(key, bad)])).unwrap_or_default();
+            assert!(e.contains(key), "{key}={bad}: {e}");
+            assert_no_s3_values(&e);
+        }
+    }
+
+    #[test]
+    fn storage_http_endpoint_only_outside_strict() {
+        let dev = with(&OK, &S3_OK);
+        let dev = with(&dev, &[("S3_ENDPOINT", "http://127.0.0.1:7070/")]);
+        assert!(
+            Config::from_lookup(env(&dev)).is_ok_and(|c| matches!(&c.storage, StorageDriver::S3(s)
+            if s.endpoint == "http://127.0.0.1:7070"))
+        );
+        for e in ["production", "staging"] {
+            let p = with(&PROD, &S3_OK);
+            let ok = with(&p, &[("APP_ENV", e)]);
+            assert!(Config::from_lookup(env(&ok)).is_ok(), "{e}");
+            let bad = with(
+                &ok,
+                &[("S3_ENDPOINT", "http://conta.r2.cloudflarestorage.com")],
+            );
+            let msg = err_of(&bad).unwrap_or_default();
+            assert!(
+                msg.contains("S3_ENDPOINT") && msg.contains("https"),
+                "{e}: {msg}"
+            );
+            assert_no_s3_values(&msg);
+        }
+    }
+
+    #[test]
+    fn storage_local_dev_only_absolute_root() {
+        let v = with(
+            &OK,
+            &[
+                ("STORAGE_DRIVER", "local"),
+                ("STORAGE_LOCAL_ROOT", "/tmp/media"),
+            ],
+        );
+        assert!(
+            Config::from_lookup(env(&v))
+                .is_ok_and(|c| matches!(&c.storage, StorageDriver::Local { root }
+            if root == Path::new("/tmp/media")))
+        );
+        let missing = with(&OK, &[("STORAGE_DRIVER", "local")]);
+        assert_eq!(
+            err_of(&missing).as_deref(),
+            Some("variável de ambiente em falta: STORAGE_LOCAL_ROOT")
+        );
+        for bad in ["media", "./media", "/tmp/../etc"] {
+            let e = err_of(&with(&v, &[("STORAGE_LOCAL_ROOT", bad)])).unwrap_or_default();
+            assert!(
+                e.contains("STORAGE_LOCAL_ROOT") && !e.contains(bad),
+                "{bad}: {e}"
+            );
+        }
+        for env_name in ["production", "staging"] {
+            let p = with(
+                &PROD,
+                &[
+                    ("APP_ENV", env_name),
+                    ("STORAGE_DRIVER", "local"),
+                    ("STORAGE_LOCAL_ROOT", "/tmp/media"),
+                ],
+            );
+            let e = err_of(&p).unwrap_or_default();
+            assert!(
+                e.contains("STORAGE_DRIVER") && e.contains("local"),
+                "{env_name}: {e}"
+            );
+            assert_no_s3_values(&e);
+        }
     }
 
     #[test]

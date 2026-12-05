@@ -7,8 +7,7 @@ use secrecy::ExposeSecret;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::{
-    config::Config, http::client_ip::TrustedProxies, storage::NullStorage, storage::StorageBackend,
-    tenancy::HostResolver,
+    config::Config, http::client_ip::TrustedProxies, storage::StorageBackend, tenancy::HostResolver,
 };
 
 #[derive(Clone)]
@@ -52,7 +51,8 @@ impl AppState {
                 .map_err(|_| anyhow::anyhow!("DATABASE_PRIMARY_URL inválida"))?,
             db_replica,
             redis,
-            storage: Arc::new(NullStorage),
+            // STORAGE_DRIVER (cartão 05/06): none | local | s3; sem E/S de rede no arranque.
+            storage: crate::storage::from_driver(&cfg.storage)?,
             hosts: Arc::new(hosts),
         })
     }

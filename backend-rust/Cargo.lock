@@ -2168,6 +2168,7 @@ dependencies = [
  "reqwest",
  "rpassword",
  "rust_decimal",
+ "rusty-s3",
  "secrecy",
  "serde",
  "serde_json",
@@ -2657,6 +2658,20 @@ dependencies = [
  "quick-error",
  "tempfile",
  "wait-timeout",
+]
+
+[[package]]
+name = "rusty-s3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c091b4ca9c4d51c1a959fa746cc74f5a612a2242070a4ae7b14e22b04c71f8c"
+dependencies = [
+ "hmac",
+ "jiff 1.0.3",
+ "percent-encoding",
+ "sha2",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

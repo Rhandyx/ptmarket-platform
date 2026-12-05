@@ -27,6 +27,7 @@ next-env.d.ts
 
 # Storage local da demo
 storage/
+!backend-rust/src/storage/
 uploads/
 
 # Provas de UX (screenshots) — locais
