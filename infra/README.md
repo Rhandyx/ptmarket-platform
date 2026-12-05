@@ -363,3 +363,83 @@ As rotas são as da produção: `caddy/Caddyfile` + `caddy/routes.caddy` (comuns
   64; promoção, promovido sem `primary_conninfo`, escrita, `audit_verify_chain` sem quebras, event triggers; o
   antigo primário volta como standby do promovido. Só o primário usa um override temporário (rede `data` não
   interna + porta em 127.0.0.1) para o `sqlx` do host.
+
+## PgBouncer: pool à frente do primário, PAUSE/RESUME no cutover (épico 05/10)
+`pgbouncer/pgbouncer.ini` (comum a dev e produção) + `compose/pgbouncer.yml` (produção) + serviço `pgbouncer` do
+compose de dev (`--profile bouncer`). Imagem `ghcr.io/cloudnative-pg/pgbouncer:1.26.1` fixada por digest (1.26.1 corrige
+CVE-2026-107348/49/50; Debian 13, utilizador `pgbouncer` uid 998).
+- **Quem passa:** só a API (`ptmarket_app`) e o worker (`ptmarket_worker`), cada um com o SEU papel; a `[databases]`
+  não fixa utilizador, por isso o servidor usa o mesmo papel e a caixa negra grava-o em `audit_events.db_user`.
+  **Não passam:** migrator (migrations, `sqlx::test`, `ptmarket-admin`), replicação e backups: ligam direto à 5432.
+  `postgres`, `ptmarket_migrator` e qualquer outro papel são recusados (não estão no `userlist.txt`).
+- **Utilizadores:** `userlist.txt` gerado no arranque, no tmpfs `/run/pgbouncer` (0600), a partir de
+  `PTM_APP_PASSWORD`/`PTM_WORKER_PASSWORD`; nunca no git. Cliente → PgBouncer em SCRAM-SHA-256; PgBouncer → Postgres
+  com a mesma password (o pass-through só com o segredo SCRAM exigiria copiar `pg_authid` no deploy).
+- **Modo transaction:** em modo session o PAUSE espera que os clientes desliguem (com pools persistentes, nunca).
+  `max_prepared_statements = 200` (os prepared statements com nome do sqlx e do pgx funcionam no modo transaction desde
+  a 1.21; medido: o worker por 6432 faz parses no cliente e repreparações no servidor).
+  `track_extra_parameters = extra_float_digits,IntervalStyle` (o sqlx envia o 1.º no arranque; seguido, não ignorado).
+- **Rede de segurança de sessão:** `server_reset_query_always = 1` com `server_reset_query = CLOSE ALL; SET SESSION
+  AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES`,
+  depois de cada transação. É o `DISCARD ALL` sem `DEALLOCATE ALL`/`DISCARD PLANS`: medido em dev, o `DISCARD ALL`
+  obrigava a repreparar no servidor cada statement a cada transação (3000 parses em 3000 tx; com este, 1). O
+  `RESET ALL` sozinho não repõe o `SET ROLE` (medido), daí o `SET SESSION AUTHORIZATION DEFAULT`. Custo: ~0,04 ms por
+  transação (3000 tx com statement nomeado: ~255 → ~355 ms em dev). Efeito lateral: um parâmetro de arranque que o
+  Postgres não reporta (`extra_float_digits` do sqlx) volta ao valor do servidor depois da 1.ª transação; no PG ≥ 12
+  qualquer valor > 0 dá o mesmo texto (o mais curto exato), por isso não muda nada. Não substitui a regra n.º 1.
+  **Depois de uma migration que mude colunas ou tipos:** `RECONNECT` na consola, senão aparece
+  `cached plan must not change result type` (statements partilhados entre clientes).
+- **Regra n.º 1 (RLS, continua a valer):** em modo transaction a ligação ao servidor muda de cliente a cada COMMIT. Contexto só local à
+  transação: `set_config(…, true)` / `SET LOCAL`. Proibido no código da app e do worker: `SET` sem `LOCAL`,
+  `set_config(…, false)`, advisory locks de sessão, `LISTEN`, tabelas temporárias, cursores `WITH HOLD` e `PREPARE` em
+  SQL. Inventário de 05/12: zero ocorrências em `backend-rust/src` e `workers-go` (o `SET ROLE` do `after_connect` em
+  `backend-rust/tests/catalog_http.rs` é de teste e liga direto).
+- **TLS:** PgBouncer → Postgres `verify-full` contra o `ca.crt` (o certificado do Postgres tem o IP do primário e o do
+  standby no SAN), TLS 1.3. Cliente → PgBouncer: **TLS obrigatório** (`client_tls_sslmode = require`; API e worker com
+  `sslmode=verify-full` e o `ca.crt`; o certificado do PgBouncer tem o `PTM_PGB_IP` no SAN). Porquê: a rede `data` é
+  partilhada por vários contentores, o ASVS L2 pede TLS entre componentes e o Postgres já exige `hostssl`; tirar o TLS
+  só no último salto deixava as passwords e os dados em claro dentro do VPS. Custo: um handshake por ligação nova
+  (os pools são persistentes). Em dev não há TLS (como o Postgres de dev; só 127.0.0.1).
+- **Consola de admin só local:** socket Unix no tmpfs, utilizador `pgbouncer` com o mesmo UID do processo
+  (`docker exec`), sem password; `admin_users`/`stats_users` vazios, por isso nenhum login TCP entra na consola.
+  `docker exec <c> psql -h /run/pgbouncer -p 6432 -U pgbouncer -d pgbouncer -c 'SHOW POOLS'`
+- **Produção:** `docker compose --env-file <ficheiro> -f infra/compose/pgbouncer.yml up -d --wait` (variáveis no topo
+  do ficheiro). Entra na rede `data` (externa, criada pelo compose do Postgres) com IP fixo; a 6432 nunca é publicada.
+  `read_only`, `cap_drop: ALL`, `no-new-privileges`; o entrypoint recusa (64) passwords vazias, host inválido
+  (ex.: com espaços, que injetariam opções na linha da base) e TLS em falta. API: `DATABASE_PRIMARY_URL` e worker:
+  `WORKER_DATABASE_URL` = `postgres://<papel>@<PTM_PGB_IP>:6432/ptmarket?sslmode=verify-full&sslrootcert=<ca.crt>`.
+- **Dev:** `docker compose -f infra/docker-compose.dev.yml --profile bouncer up -d --no-deps --wait pgbouncer`; parar:
+  `... --profile bouncer rm -sf pgbouncer`. URLs: `postgres://ptmarket_app:dev_app@127.0.0.1:6432/ptmarket` e
+  `postgres://ptmarket_worker:dev_worker@127.0.0.1:6432/ptmarket`.
+- **Cutover (pausa até 30 s, aceite pelo owner 01/12):** o PAUSE retém os pedidos (não os recusa) até
+  `query_wait_timeout = 60` s; uma transação parada mais de 60 s é cortada (`idle_transaction_timeout`).
+  1. `PTM_PGB_CONTAINER=<c> infra/scripts/pgbouncer-pause.sh` — arranca dentro do contentor (`docker exec -d`) um
+     watchdog que faz RESUME sozinho ao fim de `PTM_PGB_PAUSE_MAX` (45 s, máximo 120; sobrevive à morte do script e
+     da sessão SSH; deixa `"event":"pgbouncer_pause_watchdog_resume"` nos logs do contentor). Depois espera as
+     transações em curso e fecha as ligações ao primário; se não terminar em `PTM_PGB_PAUSE_TIMEOUT` (30 s) ou receber
+     INT/TERM/HUP, faz RESUME e aborta. O cutover tem de acabar dentro do prazo do watchdog: se ele disparar a meio, a
+     pausa acaba contra o primário antigo (vedado): erros para os clientes, nunca escritas no antigo.
+  2. Confirmar que o standby apanhou o primário (`pg_last_wal_replay_lsn()` ≥ `pg_current_wal_lsn()` do primário).
+  3. `pg-fence.sh` no primário antigo, `pg-promote.sh` no standby (secção anterior).
+  4. `PTM_PGB_CONTAINER=<c> PTM_PGB_PRIMARY_HOST=<IP do novo> infra/scripts/pgbouncer-resume.sh` — troca o host no
+     `runtime.ini` (tmpfs), RELOAD, confirma em `SHOW DATABASES` e só então RESUME. Linha JSON para o registo.
+  5. Atualizar `PTM_PGB_PRIMARY_HOST` no ficheiro de ambiente do VPS (um restart volta a ler a variável; com o valor
+     antigo cai no primário vedado e falha fechado, sem split-brain).
+  Códigos dos dois scripts: 0 ok; 1 falhou (o pause já fez RESUME; o resume deixa a pausa ao watchdog); **4 = "RESUME
+  NÃO confirmado"** (depois do RESUME o `SHOW DATABASES` ainda diz `paused`). **Recuperação manual:**
+  `docker exec <c> psql -h /run/pgbouncer -p 6432 -U pgbouncer -d pgbouncer -c 'RESUME ptmarket'` e confirmar
+  `paused = 0` em `... -c 'SHOW DATABASES'`; se a consola não responder, `docker restart <c>` (arranca sem pausa, com
+  o `PTM_PGB_PRIMARY_HOST` do ficheiro de ambiente).
+  **Dívida (cartões 14/16):** com os nós em VPS diferentes, a rota do PgBouncer até à rede `data` do novo primário
+  (o pg_hba só aceita `PTM_PG_DATA_SUBNET`) e a réplica de leitura da API (`DATABASE_REPLICA_URL`, hoje fora do PgBouncer).
+- **Prova:** `infra/scripts/tests/pgbouncer-test.sh` dá `OK: isolamento db_user pause troca login` (~40 s com as
+  imagens em cache), com os composes de produção e tudo descartável (`ptm-pgb-test-*`): controlo (um `SET` de sessão
+  passa ao cliente seguinte e `RECONNECT` limpa-o: o teste vê a fuga); 200 ciclos A/B na mesma ligação de servidor
+  (A vê as suas linhas, B a seguir lê o GUC vazio e 0 linhas); eventos com `db_user` = `ptmarket_app` e
+  `ptmarket_worker`, ligações ao Postgres com TLS; PAUSE 5 s + RESUME com escritas em ciclo (ligação nova por escrita
+  e ligação persistente): 0 erros, pedidos retidos ≥ 4 s, nenhuma linha perdida; troca do primário (PAUSE, vedação,
+  promoção, RESUME com host novo): as escritas seguem para o novo, 0 erros; recusas de `postgres`, migrator, cliente
+  sem TLS e login TCP na consola. Também: o estado de sessão de A (SET sem LOCAL, `SET ROLE`, `statement_timeout`,
+  advisory lock, LISTEN) já não passa ao cliente seguinte e um statement nomeado sobrevive ao reset sem repreparar;
+  um PAUSE sem RESUME volta sozinho com `PTM_PGB_PAUSE_MAX=3`; o resume.sh cancela o watchdog; passwords fora do
+  ambiente do processo; `pids_limit`/`mem_limit`.

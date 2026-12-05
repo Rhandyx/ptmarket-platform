@@ -1,0 +1,91 @@
+# PgBouncer de PRODUÇÃO (épico 05/10), à frente do primário: API e worker ligam aqui (porta 6432, rede `data`);
+# migrator (migrations, sqlx::test, ptmarket-admin), replicação e backups NÃO passam por ele (ligam direto ao
+# Postgres). Configuração: infra/pgbouncer/pgbouncer.ini. Cutover: infra/scripts/pgbouncer-{pause,resume}.sh.
+# A 6432 nunca é publicada no host.
+# Variáveis (no mesmo ficheiro de ambiente do VPS do infra/compose/postgres.yml, nunca versionado):
+#   PTM_APP_PASSWORD, PTM_WORKER_PASSWORD — as dos papéis no Postgres; viram o userlist.txt no tmpfs (só estes
+#     dois papéis: postgres, migrator e replicator nunca entram pelo PgBouncer).
+#   PTM_PGB_PRIMARY_HOST — IP (ou nome) do primário na rede `data`; o certificado do Postgres tem de o ter no SAN
+#     (verify-full). No cutover o pgbouncer-resume.sh troca-o no contentor: atualizar também esta variável.
+#   PTM_PG_DATA_NETWORK — rede `data` criada pelo compose do Postgres (externa aqui); PTM_PGB_IP — IP fixo do
+#     PgBouncer nela (vai no SAN do certificado do PgBouncer; os clientes ligam com sslmode=verify-full).
+#   PTM_PGB_TLS_DIR — pasta com ca.crt (CA que assinou o Postgres e o PgBouncer), pgbouncer.crt e pgbouncer.key
+#     (montada só de leitura; legíveis pelo uid 998 do contentor).
+# Subir: docker compose --env-file <ficheiro> -f infra/compose/pgbouncer.yml up -d --wait
+name: ptmarket-pgbouncer
+
+services:
+  pgbouncer:
+    # CloudNativePG (Debian 13, utilizador pgbouncer uid 998), PgBouncer 1.26.1 (CVE-2026-107348/49/50 corrigidos).
+    image: ghcr.io/cloudnative-pg/pgbouncer:1.26.1@sha256:9f648625e11f67f5171f1edd31648c7d02a1a4a5e1b8adf7d4a9db30dce8c22b
+    restart: unless-stopped
+    # SIGINT = SHUTDOWN WAIT_FOR_SERVERS (o SIGTERM espera que os clientes desliguem: com pools persistentes, nunca).
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    read_only: true
+    pids_limit: 128
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /run/pgbouncer:uid=998,gid=996,mode=0700,size=1m
+    # Gera userlist.txt e runtime.ini no tmpfs (passwords só pelo ambiente; printf é builtin, nunca no argv).
+    entrypoint:
+      - /bin/bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        umask 077
+        R=/run/pgbouncer
+        for v in PTM_APP_PASSWORD PTM_WORKER_PASSWORD; do
+          [ -n "$${!v:-}" ] || { echo "pgbouncer.yml: $$v vazia; recusado" >&2; exit 64; }
+          case "$${!v}" in *$$'\n'*|*$$'\r'*) echo "pgbouncer.yml: $$v com mudança de linha; recusado" >&2; exit 64 ;; esac
+        done
+        h=$${PTM_PGB_PRIMARY_HOST:-}
+        [[ $$h =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$$ ]] \
+          || { echo "pgbouncer.yml: PTM_PGB_PRIMARY_HOST inválido" >&2; exit 64; }
+        for f in ca.crt pgbouncer.crt pgbouncer.key; do
+          [ -r "/etc/pgbouncer/tls/$$f" ] && [ -s "/etc/pgbouncer/tls/$$f" ] \
+            || { echo "pgbouncer.yml: falta $$f em PTM_PGB_TLS_DIR (ou não é legível pelo uid 998)" >&2; exit 64; }
+        done
+        q() { local s=$$1; printf '"%s"' "$${s//\"/\"\"}"; }
+        { printf '%s %s\n' "$$(q ptmarket_app)" "$$(q "$$PTM_APP_PASSWORD")"
+          printf '%s %s\n' "$$(q ptmarket_worker)" "$$(q "$$PTM_WORKER_PASSWORD")"; } > "$$R/userlist.txt"
+        cat > "$$R/runtime.ini" <<EOF
+        server_tls_sslmode = verify-full
+        server_tls_ca_file = /etc/pgbouncer/tls/ca.crt
+        server_tls_protocols = tlsv1.3
+        client_tls_sslmode = require
+        client_tls_cert_file = /etc/pgbouncer/tls/pgbouncer.crt
+        client_tls_key_file = /etc/pgbouncer/tls/pgbouncer.key
+        client_tls_protocols = tlsv1.3
+        [databases]
+        ptmarket = host=$$h port=5432 dbname=ptmarket
+        EOF
+        unset PTM_APP_PASSWORD PTM_WORKER_PASSWORD
+        exec /usr/bin/pgbouncer /etc/pgbouncer/pgbouncer.ini
+      - pgbouncer-prod
+    environment:
+      PTM_APP_PASSWORD: ${PTM_APP_PASSWORD:?}
+      PTM_WORKER_PASSWORD: ${PTM_WORKER_PASSWORD:?}
+      PTM_PGB_PRIMARY_HOST: ${PTM_PGB_PRIMARY_HOST:?}
+    volumes:
+      - ../pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ${PTM_PGB_TLS_DIR:?}:/etc/pgbouncer/tls:ro
+    networks:
+      data:
+        ipv4_address: ${PTM_PGB_IP:?}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/run/pgbouncer", "-p", "6432", "-U", "pgbouncer", "-d", "pgbouncer"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+networks:
+  data:
+    name: ${PTM_PG_DATA_NETWORK:-ptmarket-data}
+    external: true

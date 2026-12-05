@@ -135,6 +135,50 @@ services:
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
     mem_limit: 256m
+  # PgBouncer de dev (épico 05, cartão 10): o mesmo infra/pgbouncer/pgbouncer.ini da produção (transaction,
+  # prepared statements, só app e worker), sem TLS (como o Postgres de dev; só 127.0.0.1). Só sobe com
+  # `--profile bouncer`. Migrator, sqlx::test e ptmarket-admin continuam direto na 5432.
+  pgbouncer:
+    profiles: ["bouncer"]
+    image: ghcr.io/cloudnative-pg/pgbouncer:1.26.1@sha256:9f648625e11f67f5171f1edd31648c7d02a1a4a5e1b8adf7d4a9db30dce8c22b
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_signal: SIGINT
+    read_only: true
+    tmpfs:
+      - /run/pgbouncer:uid=998,gid=996,mode=0700,size=1m
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 128m
+    environment:
+      PTM_APP_PASSWORD: ${PTM_APP_PASSWORD:-dev_app}
+      PTM_WORKER_PASSWORD: ${PTM_WORKER_PASSWORD:-dev_worker}
+    entrypoint:
+      - /bin/bash
+      - -euo
+      - pipefail
+      - -c
+      - |
+        umask 077
+        q() { local s=$$1; printf '"%s"' "$${s//\"/\"\"}"; }
+        { printf '%s %s\n' "$$(q ptmarket_app)" "$$(q "$$PTM_APP_PASSWORD")"
+          printf '%s %s\n' "$$(q ptmarket_worker)" "$$(q "$$PTM_WORKER_PASSWORD")"; } > /run/pgbouncer/userlist.txt
+        printf '%s\n' 'server_tls_sslmode = disable' 'client_tls_sslmode = disable' '[databases]' \
+          'ptmarket = host=postgres port=5432 dbname=ptmarket' > /run/pgbouncer/runtime.ini
+        unset PTM_APP_PASSWORD PTM_WORKER_PASSWORD
+        exec /usr/bin/pgbouncer /etc/pgbouncer/pgbouncer.ini
+      - pgbouncer-dev
+    ports:
+      - "127.0.0.1:6432:6432"
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/run/pgbouncer", "-p", "6432", "-U", "pgbouncer", "-d", "pgbouncer"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 networks:
   edge:
     ipam:
