@@ -684,6 +684,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/health/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Liveness: sem BD, Redis nem storage; nunca 503 (nem em paragem). */
+        get: operations["health_live"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness: Postgres (primária e réplica), Redis e storage em paralelo; 503 se algum falhar
+         *     ou em paragem. Não tira a API do tráfego: serve deploy, compose e monitor.
+         */
+        get: operations["health_ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -749,7 +786,9 @@ export interface components {
         BadgeKind: "municipality" | "parish" | "association";
         /** @description Imagem do cartão. */
         CardImage: {
+            /** @description URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`). */
             card: string;
+            /** @description URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`). */
             thumb: string;
         };
         /** @description Categoria na árvore plana (por `sort_order`). */
@@ -990,8 +1029,11 @@ export interface components {
         };
         /** @description Imagem da página de produto. */
         ProductImage: {
+            /** @description URL absoluto https da imagem do cartão, no host da CDN (`CDN_PUBLIC_URL`). */
             card: string;
+            /** @description URL absoluto https da imagem grande, no host da CDN (`CDN_PUBLIC_URL`). */
             full: string;
+            /** @description URL absoluto https da miniatura, no host da CDN (`CDN_PUBLIC_URL`). */
             thumb: string;
         };
         /** @description Página de produtos. */
@@ -1019,6 +1061,16 @@ export interface components {
             nif?: string | null;
             /** @description Até 50 caracteres; `""` apaga. */
             phone?: string | null;
+        };
+        ReadyBody: {
+            checks: components["schemas"]["ReadyChecks"];
+            status: string;
+        };
+        /** @description Corpo de `/health/ready`: só as palavras fixas `ok`, `fail`, `skipped`. */
+        ReadyChecks: {
+            postgres: string;
+            redis: string;
+            storage: string;
         };
         /** @description Resposta do registo: sempre a mesma, exista ou não a conta. */
         RegisterAccepted: {
@@ -3321,6 +3373,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    health_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Status"];
+                };
+            };
+        };
+    };
+    health_ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyBody"];
+                };
             };
         };
     };
