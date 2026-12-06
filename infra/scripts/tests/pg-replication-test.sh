@@ -11,7 +11,7 @@
 # Tudo descartável e com prefixo ptm-repl-test-: projetos compose, redes, volumes, imagem e cliente; removidos no
 # fim (trap). Não toca no compose de dev. Passwords geradas no momento, nunca no argv (só no ambiente).
 # Único desvio do compose de produção, só no primário e só para o sqlx do host: um override (temporário) que torna a
-# rede `data` não interna e publica a 5432 em 127.0.0.1 numa porta aleatória.
+# rede `data` não interna, publica a 5432 em 127.0.0.1 numa porta aleatória e deixa só as redes data e replication.
 # Saída esperada: OK: replica promote chain hba
 set -euo pipefail
 export LC_ALL=C
@@ -27,6 +27,7 @@ unset PTM_PG_OLD_PRIMARY_FENCED PTM_PG_WIPE_FENCED PGPASSWORD
 
 ID="ptm-repl-test-$$"
 IMAGE="ptm-repl-test-postgres:$$"
+SHIPPER_IMAGE="ptm-repl-test-shipper:$$"   # backup-shipper do compose (épico 05/11); o teste não o usa
 TMP=$(mktemp -d)
 chmod 700 "$TMP"
 COMPOSE=(docker compose -f "$INFRA/compose/postgres.yml")
@@ -39,7 +40,7 @@ cleanup() {
   docker rm -f "$ID-outsider" >/dev/null 2>&1
   docker volume rm "$ID-s-pgdata" "$ID-p-pgdata" "$ID-b-pgdata" >/dev/null 2>&1
   docker network rm "$ID-repl" >/dev/null 2>&1
-  docker image rm "$IMAGE" >/dev/null 2>&1
+  docker image rm "$IMAGE" "$SHIPPER_IMAGE" >/dev/null 2>&1
   rm -rf "$TMP"
 }
 trap cleanup EXIT INT TERM
@@ -70,7 +71,10 @@ S_DATA_IP=$SD.10
 
 echo "== imagem (infra/postgres/Dockerfile)"
 docker build -q -t "$IMAGE" "$INFRA/postgres" >/dev/null
-docker network create --subnet "$R.0/24" "$ID-repl" >/dev/null
+docker build -q -t "$SHIPPER_IMAGE" "$INFRA/backup/shipper" >/dev/null
+# Interna: assim a `data` (não interna no override) é a única rede com gateway e a porta publicada vai sempre para o
+# IP da `data` (com duas redes com gateway o Docker Desktop escolhe uma ao acaso).
+docker network create --internal --subnet "$R.0/24" "$ID-repl" >/dev/null
 
 # TLS descartável: uma CA e um certificado de servidor com os IPs dos dois nós (replicação e `data`; verify-full).
 mkdir -p "$TMP/tls"
@@ -92,6 +96,7 @@ REPL_PASS=$(pw)
 common_env() {
   cat <<EOF
 PTM_PG_IMAGE=$IMAGE
+PTM_BACKUP_SHIPPER_IMAGE=$SHIPPER_IMAGE
 PTM_PG_REPLICATION_NETWORK=$ID-repl
 PTM_PG_REPLICATION_CIDR=$R.0/27
 PTM_PG_TLS_DIR=$TMP/tls
@@ -132,9 +137,14 @@ services:
   postgres:
     ports:
       - "127.0.0.1::5432"
-    networks:
+    # Só data + replication (o Postgres já não está na storagebox, que é só do backup-shipper): com uma 3.ª rede o
+    # Docker Desktop podia encaminhar a porta publicada para um IP onde o Postgres não escuta.
+    networks: !override
       data:
+        ipv4_address: ${PTM_PG_DATA_IP}
         gw_priority: 100
+      replication:
+        ipv4_address: ${PTM_PG_REPLICATION_IP}
 networks:
   data:
     internal: false

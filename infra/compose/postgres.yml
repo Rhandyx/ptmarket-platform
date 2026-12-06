@@ -13,7 +13,18 @@
 # Um PGDATA com o marcador PTM_FENCED (infra/scripts/pg-fence.sh) recusa arrancar (exit 64).
 #   PTM_PG_TLS_DIR — pasta com server.crt, server.key e ca.crt (montada só de leitura).
 #   PTM_PG_VOLUME — volume do PGDATA (o pg-standby-init.sh enche-o antes do 1.º arranque do standby).
-# Subir: docker compose --env-file <ficheiro> -f infra/compose/postgres.yml up -d --wait
+#   PTM_BACKUP_CONFIG_DIR — pasta da configuração dos backups (omissão /etc/ptmarket/backup; épico 05/11, ver
+#     infra/README.md "Backups"), com duas subpastas, cada uma montada SÓ no seu contentor:
+#     postgres/ — backup.env, recipient.asc (só a chave PÚBLICA de cifra), signing_key (privada de assinatura, só do
+#                 VPS), allowed_signers;
+#     shipper/  — backup.env, ssh_key, known_hosts, allowed_signers.
+#   PTM_BACKUP_SHIPPER_IMAGE — imagem do backup-shipper (omissão ptmarket/backup-shipper:1; infra/backup/shipper).
+# Backups (épico 05/11): o Postgres NÃO tem rede de saída. O archive_command e os scripts de infra/backup só escrevem
+#   na fila local (volume backup-spool, já cifrada e assinada); o contentor backup-shipper é o ÚNICO ligado à rede
+#   `storagebox` e envia a fila por sftp para a Storage Box (porta 23). O firewall de saída (DOCKER-USER, cartão 16)
+#   limita essa rede ao IP/porta da Storage Box: defesa em profundidade para o shipper.
+# Subir SEMPRE com o wrapper (verifica antes que a rede de replicação é --internal; senão o Postgres teria saída):
+#   infra/scripts/pg-up.sh <ficheiro-de-ambiente>      (= check-pg-networks.sh + docker compose ... up -d --wait)
 name: ptmarket-db
 
 services:
@@ -79,6 +90,23 @@ services:
         install -o postgres -g postgres -m 0644 /etc/postgresql/tls/server.crt /run/ptm-pg/server.crt
         install -o postgres -g postgres -m 0600 /etc/postgresql/tls/server.key /run/ptm-pg/server.key
         install -o postgres -g postgres -m 0644 /etc/postgresql/tls/ca.crt /run/ptm-pg/ca.crt
+        # Fila dos backups (volume próprio, partilhado com o backup-shipper, grupo 999). O shipper só pode criar nas
+        # pastas com ficheiros (0770); raiz e wal/ 0750. Ligações simbólicas aqui = removidas.
+        S=$$BACKUP_SPOOL_DIR
+        # Primeiro a raiz em 0750 (o shipper deixa de poder criar lá), só depois limpar ligações plantadas.
+        install -d -o postgres -g postgres -m 0750 "$$S"
+        for d in /.staging /wal /wal/wal_005 /wal/basebackups_005 /dump /.ship.lock; do
+          if [ -L "$$S$$d" ]; then rm -f "$$S$$d"; fi
+        done
+        install -d -o postgres -g postgres -m 0750 "$$S/wal"
+        install -d -o postgres -g postgres -m 0700 "$$S/.staging"
+        install -d -o postgres -g postgres -m 0770 "$$S/wal/wal_005" "$$S/dump"
+        install -d -o postgres -g postgres -m 0770 "$$S/wal/basebackups_005"
+        [ -f "$$S/.ship.lock" ] || install -o postgres -g postgres -m 0660 /dev/null "$$S/.ship.lock"
+        if [ -f "$$S/.ship.lock" ] && [ ! -L "$$S/.ship.lock" ]; then
+          chown -h postgres:postgres "$$S/.ship.lock"
+          chmod 0660 "$$S/.ship.lock"
+        fi
         exec docker-entrypoint.sh "$$@"
       - postgres-prod
     command:
@@ -98,6 +126,7 @@ services:
       PTM_WORKER_PASSWORD: ${PTM_WORKER_PASSWORD:-}
       PTM_PG_DATA_SUBNET: ${PTM_PG_DATA_SUBNET:?}
       PTM_PG_REPLICATION_CIDR: ${PTM_PG_REPLICATION_CIDR:?}
+      BACKUP_SPOOL_DIR: /var/lib/ptm-backup-spool
     tmpfs:
       - /run/ptm-pg:mode=0755,size=1m
     volumes:
@@ -106,17 +135,57 @@ services:
       - ../postgres/conf/pg_hba.prod.conf:/etc/postgresql/pg_hba.prod.conf:ro
       - ${PTM_PG_TLS_DIR:?}:/etc/postgresql/tls:ro
       - ../postgres/init:/docker-entrypoint-initdb.d:ro
+      # Backups (épico 05/11): scripts (archive_command em /opt/ptm-backup/wal-archive.sh), configuração do lado
+      # do Postgres (cifra + assinatura; sem chave SSH) e a fila local.
+      - ../backup:/opt/ptm-backup:ro
+      - ${PTM_BACKUP_CONFIG_DIR:-/etc/ptmarket/backup}/postgres:/etc/ptmarket/backup:ro
+      - backup-spool:/var/lib/ptm-backup-spool
     networks:
       data:
         ipv4_address: ${PTM_PG_DATA_IP:?}
       replication:
         ipv4_address: ${PTM_PG_REPLICATION_IP:?}
+      # Sem a rede `storagebox`: o Postgres não tem saída (os backups saem pelo backup-shipper).
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -q -U postgres -d ptmarket"]
       interval: 5s
       timeout: 5s
       retries: 30
       start_period: 30s
+
+  # Envia a fila dos backups para a Storage Box (infra/backup/ship.sh). Único contentor na rede `storagebox`; tem a
+  # chave SSH e o known_hosts, NÃO tem a chave de assinatura nem a de cifra. Também corre o prune.sh
+  # (docker exec <contentor> /opt/ptm-backup/prune.sh).
+  backup-shipper:
+    build: ../backup/shipper
+    image: ${PTM_BACKUP_SHIPPER_IMAGE:-ptmarket/backup-shipper:1}
+    restart: unless-stopped
+    init: true
+    user: "10001:10001"
+    group_add:
+      - "999"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BACKUP_SPOOL_DIR: /var/lib/ptm-backup-spool
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    volumes:
+      - ../backup:/opt/ptm-backup:ro
+      - ${PTM_BACKUP_CONFIG_DIR:-/etc/ptmarket/backup}/shipper:/etc/ptmarket/backup:ro
+      - backup-spool:/var/lib/ptm-backup-spool
+    networks:
+      - storagebox
+    # Vivo = o ciclo correu nos últimos 10 min (erros de envio são linhas JSON; não tornam o contentor "unhealthy").
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/ptm-ship.alive -mmin -10 2>/dev/null | grep -q ."]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 networks:
   data:
@@ -128,7 +197,14 @@ networks:
   replication:
     name: ${PTM_PG_REPLICATION_NETWORK:-ptmarket-replication}
     external: true
+  # Sem `name:` fixo (fica <projeto>_storagebox, ex.: ptmarket-db_storagebox): saída para a Internet, só para o
+  # backup-shipper, filtrada no host (DOCKER-USER, cartão 16: só o IP da Storage Box, porta 23).
+  storagebox:
+    driver: bridge
 
 volumes:
   pgdata:
     name: ${PTM_PG_VOLUME:-ptmarket-pgdata}
+  # Fila dos backups, fora do volume do PGDATA (sem `name:` fixo: <projeto>_backup-spool). Limite de tamanho:
+  # BACKUP_SPOOL_MAX_MB (aviso do shipper a 80 %; o Postgres recusa escrever a 100 %).
+  backup-spool: {}

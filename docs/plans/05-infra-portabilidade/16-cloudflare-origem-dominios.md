@@ -29,6 +29,8 @@ cf-custom-hostname.sh create|status|delete <hostname> [--dry-run]: API "Custom H
 A confirmar na documentação atual da Cloudflare ANTES de escrever: como "Full (strict)" e o mTLS validam a origem para custom hostnames. Se o Origin Certificate não servir: parar e reportar alternativas e custo.
 ```
 
+Nota do cartão 05/11 (backups, 06/12): o firewall de saída (DOCKER-USER) tem de limitar a rede `<projeto>_storagebox` (só o contentor `backup-shipper`) ao IP da Storage Box, porta 23; o contentor do Postgres não tem rede de saída. A rede externa `replication` (túnel WireGuard) TEM de ser `--internal`, senão devolve saída ao Postgres: o `firewall.sh --check` deve correr também `infra/scripts/check-pg-networks.sh <rede de replicação>` e falhar se ela não for interna.
+
 ## Feito quando
 - [ ] `caddy validate` com `EDGE_ENV=prod` e certificados fictícios; o runbook tem a checklist acima, a troca do IP de origem e o que fazer se um item falhar.
 - [ ] Teste novo `edge-prod-test.sh`: sem certificado de cliente → recusado no TLS; com o da CA de teste → 200; Host qualquer chega intacto ao upstream; `CF-Connecting-IP` só é aceite de um peer em `EDGE_TRUSTED_PROXIES`; `/media/x.webp` → 404 na origem; `cf-custom-hostname.sh --dry-run` recusa `camara.pt` e `x.ptmarket.pt` e aceita `mercado.cm-exemplo.pt`; `firewall.sh --check` e `cf-prereq-check.sh --dry-run` não alteram nada.

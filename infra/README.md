@@ -316,7 +316,8 @@ As rotas são as da produção: `caddy/Caddyfile` + `caddy/routes.caddy` (comuns
 - **Logs:** jsonlog em `$PGDATA/log/postgresql-<dia>.json`, um por dia da semana, reescrito ao fim de 7 dias
   (`log_rotation_age=1d`, `log_rotation_size=100MB`; a rotação por tamanho não trunca, por isso não é teto rígido).
 - **WAL:** `wal_level=replica`, 5 senders/5 slots, `wal_keep_size=1GB`, `archive_mode=on` com
-  `archive_command='/bin/true'` até ao cartão 11 (o `archive_mode` exige reinício, por isso já nasce ligado).
+  `archive_command` dos backups e `archive_timeout=60` (secção "Backups da BD", épico 05/11; o `archive_mode` exige
+  reinício, por isso já nasce ligado).
   `max_slot_wal_keep_size=8GB`: passado o teto, o slot de um standby parado é invalidado (o disco não enche) e esse
   standby volta a ser inicializado com `pg-standby-init.sh`.
 - **Primário, 1.º arranque (ordem):** init (`up -d --wait`: o `postgres/init/` cria papéis, pgaudit e caixa
@@ -443,3 +444,146 @@ CVE-2026-107348/49/50; Debian 13, utilizador `pgbouncer` uid 998).
   advisory lock, LISTEN) já não passa ao cliente seguinte e um statement nomeado sobrevive ao reset sem repreparar;
   um PAUSE sem RESUME volta sozinho com `PTM_PGB_PAUSE_MAX=3`; o resume.sh cancela o watchdog; passwords fora do
   ambiente do processo; `pids_limit`/`mem_limit`.
+
+## Backups da BD: dump + WAL contínuo para a Storage Box (épico 05/11)
+Não substitui o WORM da caixa negra (B2, cartão 02/09). Destino: Hetzner Storage Box (UE), só SFTP (porta 23), numa
+subconta limitada à pasta dos backups. Scripts em `backup/`: `wal-archive.sh`, `backup-base.sh` e `backup-dump.sh`
+DENTRO do contentor do Postgres como `postgres` (superuser pelo socket: a RLS é FORCE e nenhum papel BYPASSRLS entra
+pela rede), que **não tem rede de saída** e só escreve na fila local; `ship.sh` e `prune.sh` no contentor
+**backup-shipper** (o único na rede `storagebox`); `restore.sh` no host de restauro.
+- **Desenho (auditoria de 05/12, Altos 1 e 2):** Postgres → cifra (chave pública do owner) → **assina** (chave do VPS)
+  → fila local (volume `<projeto>_backup-spool`, fora do PGDATA) → backup-shipper → sftp. O restauro verifica todas as
+  assinaturas contra o `allowed_signers` do owner ANTES de decifrar e recupera com configuração mínima.
+- **Chaves (três, separadas):** (1) cifra: OpenPGP do owner, no VPS só a pública (`postgres/recipient.asc`); a privada
+  offline no cofre. (2) assinatura: SSH ed25519 só deste uso, gerada no VPS
+  (`ssh-keygen -t ed25519 -N '' -C ptm-backup-sign -f postgres/signing_key`, 0600, dono uid 999), montada SÓ no
+  contentor do Postgres; nunca sai do VPS. (3) SSH da Storage Box (`shipper/ssh_key`, 0600, dono uid 10001), montada SÓ
+  no shipper. O shipper não tem (1) nem (2); o Postgres não tem (3).
+- **Assinatura:** cada ficheiro enviado (segmentos WAL, ficheiros e sentinelas do WAL-G, dumps) leva `<nome>.sig` =
+  declaração de 6 linhas (`ptmarket-backup-v1`, `stream <BACKUP_SFTP_PATH>`, `path <caminho lógico>`, `size`,
+  `sha256` do cifrado, `source-sha256` do segmento em claro) + `ssh-keygen -Y sign` (namespace `ptmarket-backup`,
+  principal `ptm-backup`). Um ficheiro verdadeiro com outro nome, de outro stream, alterado ou um backup antigo reposto
+  com nome mais recente falha. Quem controla a Storage Box pode apagar (snapshots protegem), não forjar.
+- **`allowed_signers`** (linha `ptm-backup namespaces="ptmarket-backup" ssh-ed25519 AAAA…`): a cópia que conta é a do
+  **owner, no cofre, junto da chave privada de cifra** (é pública: guardar também a impressão digital,
+  `ssh-keygen -lf signing_key.pub`, conferida no dia da criação). Cópias de trabalho em `postgres/allowed_signers`
+  (auto-verificação de cada assinatura) e `shipper/allowed_signers` (o shipper só envia o que verifica). O
+  `restore.sh` exige `--allowed-signers <cópia do owner>`; nunca usar uma vinda da Storage Box.
+- **Rotação da chave de assinatura:** gerar a nova no VPS; ACRESCENTAR a linha nova ao `allowed_signers` (cofre + as 2
+  cópias), trocar `postgres/signing_key`, fazer logo `backup-base.sh` + `backup-dump.sh`. A linha antiga fica até
+  expirarem todos os backups assinados por ela (12 meses; sem `valid-before`, que tornaria esses backups
+  inverificáveis). Chave antiga comprometida: retirar já a linha dela, novo base + dump com a nova (o que só ela
+  assinou deixa de ser restaurável, de propósito).
+- **Ferramenta:** WAL-G v3.0.10 (estável, 17/11/2026; testado com PG 14–18), binário oficial com sha256 fixado no
+  `postgres/Dockerfile` (amd64 e arm64). O armazenamento SSH do WAL-G ignora a chave do host (`InsecureIgnoreHostKey`,
+  sem opção), por isso o WAL-G escreve só numa fila local (`WALG_FILE_PREFIX`) e o envio é do OpenSSH (`sftp -b`,
+  `StrictHostKeyChecking=yes`, `UserKnownHostsFile` fixo, `BatchMode=yes`, `IdentitiesOnly`, `-F /dev/null`).
+- **Cifra:** uma só chave OpenPGP do owner (cv25519). No VPS só a PÚBLICA (`recipient.asc`; os scripts recusam-na
+  se tiver a privada ou se a impressão digital não for `BACKUP_RECIPIENT`). WAL-G (`WALG_PGP_KEY_PATH`) e gpg
+  (`--recipient-file`) cifram para ela. A privada fica offline, no cofre do owner. Os metadados JSON do WAL-G
+  (sentinelas, `metadata.json`: LSN, tamanhos, nomes de ficheiros do PGDATA) ficam em claro; dados nunca.
+- **Configuração no VPS** (`/etc/ptmarket/backup/`, nunca no git; nomes em `env/backup.env.example`), duas subpastas,
+  cada uma montada só no seu contentor: `postgres/` (`backup.env`, `recipient.asc`, `signing_key`, `allowed_signers`)
+  e `shipper/` (`backup.env`, `ssh_key`, `known_hosts` com a linha `[<host>]:23 ssh-ed25519 …` conferida com as
+  impressões digitais publicadas pela Hetzner — nunca aceitar às cegas —, `allowed_signers`). O `backup.env` é lido
+  linha a linha, nunca executado; `BACKUP_SFTP_PATH` igual nos dois (entra na assinatura).
+- **Compose (`compose/postgres.yml`):** o Postgres monta `../backup:/opt/ptm-backup:ro`,
+  `${PTM_BACKUP_CONFIG_DIR}/postgres:/etc/ptmarket/backup:ro` e a fila; está só em `data` (interna) e `replication`.
+  O `backup-shipper` (imagem `backup/shipper/Dockerfile`: Debian slim + openssh-client, nada do Postgres; uid 10001 +
+  grupo 999 para a fila, `cap_drop: ALL`, `no-new-privileges`, rootfs só de leitura, `/tmp` tmpfs) monta
+  `${PTM_BACKUP_CONFIG_DIR}/shipper` e a fila e é o ÚNICO na rede `storagebox` (`ptmarket-db_storagebox`). **Cartão
+  16:** o firewall de saída (`DOCKER-USER`) limita essa rede ao IP da Storage Box, porta 23 (defesa em profundidade
+  para o shipper). Nos testes, o `backup-restore-test.sh` publica a 5432 num encaminhador descartável (rede de teste +
+  `data`, que continua interna); o `pg-replication-test.sh` constrói também a imagem do shipper. Em produção não há
+  porta publicada. **Subir só com o wrapper** `infra/scripts/pg-up.sh <ficheiro-de-ambiente> [-p projeto]`: corre
+  `infra/scripts/check-pg-networks.sh` com o `PTM_PG_REPLICATION_NETWORK` do ficheiro (falha se a rede externa
+  `replication` não for `--internal`; senão o Postgres voltava a ter saída) e só depois `docker compose ... up -d --wait`.
+- **Fila local** (`/var/lib/ptm-backup-spool`, volume próprio), criada pelo entrypoint do Postgres: raiz e `wal/` 0750
+  (o shipper, grupo 999, não cria nada lá), `.staging/` 0700 (o que ainda não está assinado), `wal/basebackups_005`,
+  `wal/wal_005`, `dump/` e as pastas de cada base 0770 (sem sticky: o shipper tem de apagar as sentinelas),
+  ficheiros 0640, `.ship.lock` 0660. Nas pastas
+  0770 o shipper apaga o que enviou mas pode criar ficheiros/ligações: o lado do Postgres recusa ligações simbólicas
+  em cada componente do caminho e só aceita "já publicado" para um ficheiro normal com `.sig` válida. Publicação: assinatura → fsync →
+  `ln` (nunca substitui) da `.sig` e depois dos dados → fsync da pasta. **Limite** `BACKUP_SPOOL_MAX_MB` (omissão
+  20480): o shipper avisa a 80 % (`"status":"warning","step":"spool_high"`) e dá erro a 100 %; o Postgres recusa
+  escrever acima dele (`"step":"spool_full"`; o WAL fica em `pg_wal`).
+- **Contínuo (PITR):** `archive_command = '/opt/ptm-backup/wal-archive.sh "%p" "%f"'`: `wal-g wal-push` para
+  `.staging/` + assinatura + publicação na fila; exit 0 quando o segmento está completo e com fsync na fila (com a
+  Storage Box em baixo o archive continua a dar 0 e a fila cresce). Num standby não corre.
+- **Envio (`ship.sh`, ciclo do shipper):** cada envio usa `<nome>.part-<aleatório>`; o que não ficar confirmado
+  por `ls -ln` com o nome normal (ex.: uma pasta plantada nesse nome) sobe como cópia de conflito; a comparação com um
+  remoto existente é feita um ficheiro de cada vez. Ciclo: a cada `BACKUP_SHIP_INTERVAL` s (omissão 15; em erro espera a dobrar até
+  `BACKUP_SHIP_MAX_BACKOFF`, omissão 300): verifica a assinatura de cada ficheiro da fila; envia a `.sig` e depois os
+  dados com `put` para `.part` + `rename -l` (rename SFTP clássico, que falha se o destino existir; confirmado com o
+  OpenSSH, **conferir na Storage Box real na 1.ª instalação**) e confirma o tamanho com `ls -ln`; só então apaga da
+  fila. Um nome que já exista na Storage Box **nunca é substituído**: igual (byte a byte, ou o mesmo segmento em claro
+  com assinatura válida) conta como enviado; diferente sobe como `<nome>.conflict-<sha8>` (+ `.sig`, válida para o
+  nome normal), sai da fila e dá uma linha `"step":"conflict","level":"critical"` — um nome plantado na Storage Box
+  nunca bloqueia a fila. Para comparar só descarrega (para o tmpfs) o remoto com o tamanho do local (≤ 48 MB). Sentinelas de um base
+  por último. `docker exec <shipper> /opt/ptm-backup/ship.sh --once` para um envio manual.
+- **Base semanal:** `docker exec -u postgres <c> /opt/ptm-backup/backup-base.sh` (só no primário; assina e publica na
+  fila, o sentinela por último; espera até 6 h pelo arquivo do último WAL). Precisa de espaço na fila ≈ tamanho
+  comprimido da BD (`BACKUP_SPOOL_MAX_MB` tem de o permitir).
+- **Dump diário:** `docker exec -u postgres <c> /opt/ptm-backup/backup-dump.sh`: `pg_dump -Fc ptmarket` e
+  `pg_dumpall --globals-only --no-role-passwords`, cifrados em fluxo e assinados;
+  `dump/ptmarket-<AAAAMMDDTHHMMSSZ>.{dump,globals.sql}.gpg` (+ `.sig`). O shipper envia-os.
+- **Retenção:** `docker exec <shipper> /opt/ptm-backup/prune.sh` (diário, depois do dump): dumps de 30 dias +
+  o 1.º de cada mês nos 12 meses mais recentes; PITR 14 dias (bases dos últimos 14 dias + a âncora, o mais recente
+  antes do corte, e o WAL desde o início dela; `.history` sempre; só sentinelas com assinatura válida contam). Cada
+  ficheiro apagado leva a sua `.sig`; um dump com data ilegível fica (aviso); uma falha a apagar não aborta o lote
+  (exit 1 no fim). Só apaga
+  dentro de `BACKUP_SFTP_PATH` e só nomes com o formato exato; `BACKUP_PRUNE_DRY_RUN=1` só lista. RGPD: um dado
+  apagado sai dos backups quando estes expiram (máx. 12 meses).
+- **Cron no VPS (cartão 14):** base semanal, dump diário (contentor do Postgres), prune diário (shipper). Falha =
+  exit ≠ 0 + uma linha JSON (`{"ts","event":"backup_*","status":"error","step","detail"}`; do archive vai para o log
+  do Postgres, do envio para `docker logs <shipper>`). **Alertas para o cartão 14:** qualquer `"status":"error"`
+  (incl. `step` `conflict`, `verify`, `spool_full`) e `"status":"warning"` (`spool_high`); `pg_stat_archiver.failed_count`
+  a subir ou `last_archived_wal` parado; ficheiros a envelhecer na fila; shipper `unhealthy` (ciclo parado >10 min);
+  **disco cheio** — fila acima do limite = o Postgres deixa de arquivar e o WAL acumula em `pg_wal` (volume do PGDATA;
+  fora do âmbito destes Altos, MÉDIO 4). `archive_timeout=60` (RPO ≤ 1 min, desde que o shipper esteja a enviar).
+- **Checklist do owner na conta Hetzner:** subconta só SFTP, limitada à pasta, sem acesso externo além do VPS;
+  **snapshots automáticos** ligados (proteção contra um VPS comprometido que apague tudo: a subconta não toca nos
+  snapshots); alerta de faturação; na 1.ª instalação confirmar que `rename -l` recusa um destino existente.
+- **Restauro (host de restauro, só docker + bash):**
+  `infra/backup/restore.sh dump --key <privada.asc> --allowed-signers <allowed_signers do cofre> --volume <volume-vazio> [--name ptmarket-…]`
+  ou `infra/backup/restore.sh pitr --key … --allowed-signers … --volume <volume-vazio> --target-time '2026-12-05 10:00:00+00'`
+  (o alvo é obrigatório: para "o mais recente" dar uma hora um pouco anterior ao último commit conhecido, por
+  exemplo a do último segmento na Storage Box; uma hora no futuro falha porque o alvo nunca é atingido)
+  (`--config-dir` = uma pasta como `shipper/`, `--image`, `--shipper-image`, `--network`, `--timeout`; passphrase em
+  `BACKUP_KEY_PASSPHRASE` ou pedida no terminal, nunca em `-e`). Fluxo: (1) contentor do shipper, com rede e sem a
+  chave, descarrega cifrados + `.sig` e **verifica todas as assinaturas** (falha fechado; um dump/base mais recente
+  forjado é recusado, nunca recua sozinho para um anterior: escolher `--name`/`--target-time`; um `<nome>.conflict-*`
+  válido substitui um nome normal sem assinatura válida). **Anti-recuo:** sem `--name`, um dump com mais de
+  `BACKUP_RESTORE_MAX_DUMP_AGE_H` (omissão 26) horas, ou um base com mais de `BACKUP_RESTORE_MAX_BASE_AGE_H` (omissão
+  192 = 8 dias) horas antes do alvo, é recusado sem `--allow-old` (os mais recentes podem ter sido apagados); o nome e
+  a idade escolhidos saem sempre (`"phase":"choose"`), e no PITR a timeline final (`"timeline"`; se não ficar acima
+  da mais alta vista — um `.history` apagado — o restauro falha com `"step":"timeline"`, só aceite com `--allow-old`).
+  Uma entrada que não é um ficheiro normal (pasta plantada num nome) é ignorada com aviso (`"step":"not_a_file"`) no
+  restauro, no prune e no shipper (que a trata como nome ocupado → cópia de conflito; uma falha de envio sem nada
+  no nome fica na fila e repete). Um ficheiro extra sem assinatura válida (lixo, cópia de conflito inválida, base forjado) sai da descarga com aviso
+  (`"step":"ignored"`); se for preciso ao restauro (ficheiro do base escolhido) o restauro falha; um segmento rejeitado conta como inexistente (se for preciso antes do alvo, o Postgres falha); (2) contentor do
+  Postgres sem rede recebe a chave e a passphrase **pelo stdin num tmpfs só do root**, volta a verificar tudo e só
+  então decifra (gpg/wal-g como root; o servidor Postgres nunca tem a chave no ambiente nem a consegue ler; as
+  respostas do ajudante são feitas numa pasta 0700 do root e movidas para uma pasta 0755 do root, sem chown nem
+  escrita em caminhos do postgres; sem prefetch do wal-g, `WALG_DOWNLOAD_CONCURRENCY=1`). PITR: o
+  `postgresql.auto.conf` do backup (e `standby.signal`/`recovery.signal`) vai para `ptm-restore/` na raiz do volume
+  (fora do PGDATA, 0700 root) e fica um vazio; a recuperação usa uma config mínima própria (ssl off, sem
+  `ssl_passphrase_command`/`recovery_end_command`, `archive_mode=off`, só `pgaudit`, hba/ident próprios) e um
+  `restore_command` que verifica cada segmento (assinatura inválida = exit 126, a recuperação aborta). Depois: rever
+  `ptm-restore/postgresql.auto.conf.from-backup` e repor à mão só o necessário; subir o compose de produção com
+  `PTM_PG_VOLUME=<volume>`; num restauro de dump definir as passwords dos papéis (o dump não as leva) e correr o
+  `bootstrap/replication.sql`; fazer logo um `backup-base.sh` e usar um `BACKUP_SFTP_PATH` novo (nunca misturar
+  timelines de antes e depois do restauro); reaplicar os pedidos de apagamento RGPD posteriores ao ponto de restauro
+  (runbook do cartão 17).
+- **Prova:** `infra/scripts/tests/backup-restore-test.sh` dá
+  `OK: dump pitr cifrado prune erro rede conflito assinatura renomeado autoconf ajudante recuo plantado ligacao redeext sentinela timeline pasta transitorio`
+  (~3–4 min com as imagens em cache):
+  Storage Box simulada (OpenSSH em chroot, só SFTP, só chave) e chaves geradas na hora numa pasta temporária
+  (`TMPDIR`), tudo `ptm-bkp-test-*` e removido no fim. Prova: Postgres sem rota de saída nem acesso ao sftp/Internet,
+  só o shipper chega; chave SSH errada e host desconhecido (exit 1, JSON, sem segredos); o shipper não substitui um
+  remoto diferente e conta um igual como enviado; dump → restauro → contagens iguais, cadeia sem quebras; dump forjado
+  (assinado por outra chave) e base forjado recusados; segmento verdadeiro renomeado recusado (restauro e
+  `restore_command` 126); `postgresql.auto.conf` malicioso no base não executado; base + 3 escritas com a 2.ª durante
+  uma queda da Storage Box (archive dá 0, fila só cifrada, shipper repete; WAL contíguo e assinado) → PITR para antes
+  da 3.ª → só 2; nada no destino legível sem a privada; prune com datas simuladas (âncora de 14 dias, 30 + 12, nada
+  fora da pasta, recusa `/` e `..`).

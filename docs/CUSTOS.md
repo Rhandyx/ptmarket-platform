@@ -8,7 +8,7 @@
 | Serviço | Para quê | Origem | Estimativa/mês | Estado |
 |---|---|---|---|---|
 | VPS (1, depois 2) | API, workers, Postgres, Redis | spec 08 | a preencher quando se escolher o fornecedor | por contratar |
-| Backup da BD (WAL-G / pg_dump encriptado) num bucket externo (B2 ou R2) | recuperar a BD se o disco falhar | spec 08 | < 2 € | por contratar |
+| **Hetzner Storage Box** BX11 (1 TB, UE, SFTP, subcontas, 10 snapshots automáticos) | backups da BD: dump diário + WAL contínuo (PITR), cifrados com a chave pública do owner; independente da Cloudflare e do B2 do WORM | épico 05 cartão 11 (decisão do owner, 01/12/2026) | 3,20 € sem IVA (preço de 05/12/2026 em hetzner.com) | por contratar antes de produção |
 | Cloudflare for SaaS | domínios das Câmaras | spec 12 | 0 € até 100 hostnames; depois 0,10 $ por hostname | conta Cloudflare |
 | **Backblaze B2 com Object Lock (GOVERNANCE)**, um só bucket da plataforma, com prefixo por tenant | caixa negra: raiz diária e eventos críticos (o pgaudit não vai) | spec 13, épico 02 cartões 09/09a (decisão do owner, 26/11/2026) | 0 € (cabe nos 10 GB gratuitos do B2 durante anos) | por contratar antes de produção |
 | Telegram e Discord | alertas imediatos de eventos críticos | épico 02 cartão 09 | 0 € | — |
