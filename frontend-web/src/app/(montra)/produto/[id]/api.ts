@@ -4,6 +4,9 @@ import { ApiError } from "../../../../lib/api";
 import type { components } from "../../../../lib/api/schema";
 import { createServerApi, type ServerApiOptions } from "../../../../lib/api/server";
 import { isPlatformAdminHost } from "../../../../lib/platform-host";
+import { sanitizeCursor } from "../../catalog";
+
+export { sanitizeCursor };
 
 export type Product = components["schemas"]["Product"];
 export type ProductList = components["schemas"]["ProductList"];
@@ -14,18 +17,8 @@ export type Variant = components["schemas"]["Variant"];
 type HeaderSource = { get(name: string): string | null };
 
 const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?\.?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/;
-const MAX_CURSOR_LEN = 512;
 
 export const FICHA_PAGE_LIMIT = 24;
-
-export function sanitizeCursor(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_CURSOR_LEN || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
-    return null;
-  }
-  return trimmed;
-}
 
 export function buildCanonicalUrl(incoming: HeaderSource, pathname: string): string | undefined {
   const host = incoming.get("host")?.trim().toLowerCase();
