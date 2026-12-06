@@ -61,7 +61,7 @@ export default async function PesquisaPage({
   const q = normalizeQuery(singleQueryParam(params.q));
   const cursor = sanitizeCursor(singleQueryParam(params.cursor));
   const rootCategories = visibleRootCategories(categories);
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
 
   const productsRes = q
     ? await fetchProductsPage(incoming, { q, cursor, limit: CATALOG_PAGE_LIMIT })

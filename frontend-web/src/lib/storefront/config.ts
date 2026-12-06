@@ -54,7 +54,7 @@ function cleanInternalOrHttpsUrl(v: unknown): string | null {
  */
 export function parseThemeConfig(
   raw: unknown,
-  cdnBase: string | undefined = process.env.NEXT_PUBLIC_CDN_URL,
+  cdnBase: string | undefined = process.env.CDN_PUBLIC_URL,
 ): ParsedThemeConfig {
   const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const rawColor = typeof obj.primary_color === "string" ? obj.primary_color.trim() : "";

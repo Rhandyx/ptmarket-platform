@@ -90,7 +90,7 @@ export default async function EntidadePage({
     notFound();
   }
 
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
   const products = productsRes.kind === "ok" ? productsRes.data.items : [];
   const nextProductsCursor = productsRes.kind === "ok" ? productsRes.data.next_cursor : null;
   const nextStoresCursor = storesRes.kind === "ok" ? storesRes.data.next_cursor : null;

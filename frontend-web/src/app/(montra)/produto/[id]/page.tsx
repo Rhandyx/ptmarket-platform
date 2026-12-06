@@ -81,7 +81,7 @@ export default async function ProdutoPage({
     : (product.previous_lowest_cents ?? null);
   const inStock = selectedVariant ? selectedVariant.in_stock : product.in_stock;
 
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
   const nonce = incoming.get("x-nonce");
   const canonical = buildCanonicalUrl(incoming, `/produto/${encodeURIComponent(product.id)}`);
   const storeHref = `/loja/${encodeURIComponent(product.store.slug)}`;

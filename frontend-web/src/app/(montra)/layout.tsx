@@ -22,7 +22,7 @@ export default async function MontraLayout({ children }: { children: ReactNode }
       channel={channel}
       categories={categories}
       nonce={nonce}
-      cdnBase={process.env.NEXT_PUBLIC_CDN_URL}
+      cdnBase={process.env.CDN_PUBLIC_URL}
       showSkipLink
     >
       {children}

@@ -103,8 +103,8 @@ describe("<Price> nos 4 casos legais", () => {
   });
 });
 
-describe("segurança de tema e URLs de imagens (NEXT_PUBLIC_CDN_URL)", () => {
-  it("normaliza NEXT_PUBLIC_CDN_URL e rejeita valores inseguros", () => {
+describe("segurança de tema e URLs de imagens (CDN_PUBLIC_URL)", () => {
+  it("normaliza CDN_PUBLIC_URL e rejeita valores inseguros", () => {
     expect(normalizeCdnBase("https://cdn.ptmarket.pt/")).toBe("https://cdn.ptmarket.pt");
     expect(normalizeCdnBase("https://localhost:8443/media/")).toBe("https://localhost:8443/media");
     expect(normalizeCdnBase("http://cdn.ptmarket.pt")).toBeNull();
@@ -112,7 +112,7 @@ describe("segurança de tema e URLs de imagens (NEXT_PUBLIC_CDN_URL)", () => {
     expect(normalizeCdnBase("https://cdn.ptmarket.pt?x=1")).toBeNull();
   });
 
-  it("combina NEXT_PUBLIC_CDN_URL com caminho relativo e bloqueia URLs externos", () => {
+  it("combina CDN_PUBLIC_URL com caminho relativo e bloqueia URLs externos", () => {
     expect(resolveMediaUrl("lojas/42/prod-991.webp", "https://cdn.ptmarket.pt/")).toBe(
       "https://cdn.ptmarket.pt/lojas/42/prod-991.webp",
     );
@@ -123,6 +123,20 @@ describe("segurança de tema e URLs de imagens (NEXT_PUBLIC_CDN_URL)", () => {
     expect(resolveMediaUrl("javascript:alert(1)", "https://cdn.ptmarket.pt")).toBeNull();
     expect(resolveMediaUrl("lojas/../segredo.webp", "https://cdn.ptmarket.pt")).toBeNull();
     expect(resolveMediaUrl("/etc/passwd", "https://cdn.ptmarket.pt")).toBeNull();
+  });
+
+  it("aceita o URL absoluto da API (cartão 18) com CDN_PUBLIC_URL só origem (runtime, cartão 19)", () => {
+    // Produção: a API e o Next têm a mesma origem.
+    expect(resolveMediaUrl("https://cdn.ptmarket.pt/p/ab/card.webp", "https://cdn.ptmarket.pt")).toBe(
+      "https://cdn.ptmarket.pt/p/ab/card.webp",
+    );
+    // Dev: a API usa https://localhost:3101/media e o Next só a origem.
+    expect(resolveMediaUrl("https://localhost:3101/media/demo/broa-card.webp", "https://localhost:3101")).toBe(
+      "https://localhost:3101/media/demo/broa-card.webp",
+    );
+    // Sem CDN configurada (ou outra origem), um URL absoluto nunca passa.
+    expect(resolveMediaUrl("https://cdn.ptmarket.pt/p/ab/card.webp", undefined)).toBeNull();
+    expect(resolveMediaUrl("https://cdn.ptmarket.pt.evil.pt/p/ab/card.webp", "https://cdn.ptmarket.pt")).toBeNull();
   });
 
   it("parseThemeConfig ignora cor inválida e logo_url externo", () => {

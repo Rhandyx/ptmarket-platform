@@ -58,7 +58,7 @@ export default async function HomePage({
   ]);
 
   const rootCategories = visibleRootCategories(categories);
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
   const products = productsRes.kind === "ok" ? productsRes.data.items : [];
   const nextCursor = productsRes.kind === "ok" ? productsRes.data.next_cursor : null;
   const stores = storesRes.kind === "ok" ? storesRes.data.items : [];

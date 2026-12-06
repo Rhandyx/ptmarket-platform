@@ -45,7 +45,7 @@ export default async function LojasPage({
     cursor,
     limit: CATALOG_PAGE_LIMIT,
   });
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
   const stores = storesRes.kind === "ok" ? storesRes.data.items : [];
   const nextCursor = storesRes.kind === "ok" ? storesRes.data.next_cursor : null;
 

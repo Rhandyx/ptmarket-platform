@@ -66,7 +66,7 @@ export default async function LojaPage({
     fetchProductsFiltered(incoming, { store: slug, cursor }),
   ]);
 
-  const cdnBase = process.env.NEXT_PUBLIC_CDN_URL;
+  const cdnBase = process.env.CDN_PUBLIC_URL;
   const addressText = parseStoreAddress(store.address);
   const hoursRows = parseBusinessHours(store.business_hours);
   const mailto = safeMailtoHref(store.email);
