@@ -2,13 +2,16 @@
 -- cluster). Idempotente: cria ou corrige ptmarket_replicator (LOGIN REPLICATION, sem mais nada: sem outros
 -- atributos, sem memberships) e (re)define a password. Num standby não corre: vem por replicação.
 -- Password: SÓ do ambiente (PTM_PG_REPLICATOR_PASSWORD, lida com \getenv), nunca neste ficheiro, na linha de
--- comandos nem no histórico. Vai num CREATE/ALTER ROLE literal: o pgaudit regista-o como PASSWORD <REDACTED>
--- (não pôr a password dentro de DO/SELECT, que o pgaudit regista por extenso para o postgres).
+-- comandos nem no histórico. Vai num CREATE/ALTER ROLE literal, com o pgaudit desligado só nessa instrução (não
+-- pôr a password dentro de DO/SELECT, que o pgaudit regista por extenso para o postgres).
 --   docker exec -i -u postgres -e PTM_PG_REPLICATOR_PASSWORD <contentor> \
 --     psql -X -q -v ON_ERROR_STOP=1 -d postgres -f - < infra/postgres/bootstrap/replication.sql
 \set ON_ERROR_STOP on
--- Um erro numa instrução com a password não a escreve no log do servidor.
+-- A password chega ao servidor em claro no CREATE/ALTER ROLE: um erro numa instrução não a escreve no log e, só à
+-- volta dessa instrução, nem o pgaudit nem o log de instruções/duração a registam (épico 05/14).
 SET log_min_error_statement = panic;
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
 SET password_encryption = 'scram-sha-256';
 
 DO $$
@@ -33,6 +36,7 @@ $$;
 \endif
 
 SELECT to_regrole('ptmarket_replicator') IS NULL AS ptm_repl_missing \gset
+SET pgaudit.log = 'none';
 \if :ptm_repl_missing
 CREATE ROLE ptmarket_replicator WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT
     PASSWORD :'repl_password';
@@ -41,6 +45,7 @@ ALTER ROLE ptmarket_replicator WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOC
     PASSWORD :'repl_password';
 \endif
 \unset repl_password
+RESET pgaudit.log;
 
 DO $$
 DECLARE

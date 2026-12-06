@@ -1,0 +1,47 @@
+# Túnel WireGuard entre os dois VPS (épico 05/14): replicação do Postgres e, no cutover, o PgBouncer do VPS novo até
+# ao primário antigo. MODELO: só nomes e comentários, sem chaves nem IPs reais. O ficheiro real fica em
+# /etc/wireguard/wg-ptm.conf (root, 0600) e sobe com `systemctl enable --now wg-quick@wg-ptm`.
+# Desenho, ordem de arranque e firewall: infra/README.md, secção "WireGuard e rede de replicação".
+#
+# Plano de endereços (exemplo; trocar pelos do owner):
+#   Rede de replicação do Docker, a MESMA /16 nos dois VPS, cada um com a sua /24 de IPs:
+#     VPS A: docker network create --internal --subnet 10.88.0.0/16 --ip-range 10.88.1.0/24 \
+#              -o com.docker.network.bridge.name=br-ptmrepl ptmarket-replication
+#     VPS B: o mesmo com --ip-range 10.88.2.0/24
+#   Postgres de A = 10.88.1.10, de B = 10.88.2.10 (PTM_PG_REPLICATION_IP); PgBouncer de B no cutover = 10.88.2.20.
+#   PTM_PG_REPLICATION_CIDR de cada um = o /32 do Postgres do OUTRO (A: 10.88.2.10/32; B: 10.88.1.10/32).
+#   Como a /16 é "ligada" para os contentores, o pacote para um IP do outro VPS sai pela ponte br-ptmrepl; com
+#   proxy_arp o HOST responde por ARP por esses 10.88.x.y (os que têm rota pela wg-ptm, ou seja os /32 do AllowedIPs)
+#   e encaminha-o pelo túnel. Atenção: o Docker descarta, por interface, o que entra ou sai da ponte de uma rede
+#   --internal para outra interface; só as regras ACCEPT da cadeia DOCKER-USER (avaliadas antes, cartão 16) deixam
+#   passar, e só a 5432 entre os /32 certos. Nenhum contentor ganha rota por omissão (o Postgres recusa arrancar se
+#   a tiver: infra/postgres/no-egress-guard.sh).
+#   Os certificados do Postgres levam os IPs 10.88.x.10 no SAN (verify-full do standby e do PgBouncer).
+
+[Interface]
+# Este VPS no túnel (A: 10.88.255.1/32; B: 10.88.255.2/32). Os IPs dos contentores não são traduzidos (chegam
+# intactos ao outro lado, que os vê no pg_hba).
+Address = <IP-deste-VPS-no-túnel>/32
+ListenPort = 51820
+# A chave privada nunca entra neste ficheiro nem no git: `umask 077; wg genkey > /etc/wireguard/wg-ptm.key`.
+PostUp = wg set %i private-key /etc/wireguard/wg-ptm.key
+# O host responde por ARP, dentro da ponte da rede de replicação, pelos /32 do outro VPS (a rede Docker tem de existir
+# antes: criá-la primeiro). Encaminhamento ligado (o Docker já o liga; explícito para não depender dele).
+PostUp = sysctl -q -w net.ipv4.ip_forward=1 net.ipv4.conf.br-ptmrepl.proxy_arp=1
+PostDown = sysctl -q -w net.ipv4.conf.br-ptmrepl.proxy_arp=0
+# Rotas só para o AllowedIPs (o wg-quick cria-as); sem DNS nem rota por omissão pelo túnel.
+Table = auto
+
+[Peer]
+# O outro VPS: a sua chave PÚBLICA (wg pubkey < wg-ptm.key no outro lado; pública, mas conferir por um canal à parte).
+PublicKey = <chave-pública-do-outro-VPS>
+# IP público do outro VPS (a firewall só aceita UDP 51820 vindo dele).
+Endpoint = <IP-público-do-outro-VPS>:51820
+# Só /32, nunca redes inteiras nem 0.0.0.0/0: o túnel do outro, o Postgres do outro e, só durante o cutover e só no
+# VPS do primário antigo (A), o PgBouncer do VPS novo. Em A: 10.88.255.2/32, 10.88.2.10/32, 10.88.2.20/32.
+# Em B: 10.88.255.1/32, 10.88.1.10/32.
+AllowedIPs = <IP-do-outro-no-túnel>/32, <IP-de-replicação-do-Postgres-do-outro>/32
+# Os dois lados ficam de pé sem tráfego (NAT do fornecedor): um keepalive pequeno.
+PersistentKeepalive = 25
+# PresharedKey (opcional, resistência pós-quântica): também por ficheiro no PostUp
+# (wg set %i peer <chave-pública> preshared-key /etc/wireguard/wg-ptm.psk), nunca aqui.

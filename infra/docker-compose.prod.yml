@@ -1,0 +1,357 @@
+# Stack de PRODUÇÃO (épico 05/14): um VPS Debian com Docker serve ptmarket.pt, lojaportugal.pt, admin.ptmarket.pt e os
+# domínios das Câmaras (o tenant vem do Host). O mesmo ficheiro serve o staging: só mudam os ficheiros de
+# /etc/ptmarket e PTM_APP_ENV=staging. Nada de valores reais aqui nem no git: vivem em /etc/ptmarket (root, 0600).
+#
+# Subir (no VPS, na raiz do repo; ver infra/README.md "Compose de produção"):
+#   C="docker compose --env-file /etc/ptmarket/release.env --env-file /etc/ptmarket/postgres.env -f infra/docker-compose.prod.yml"
+#   $C pull && $C up -d --wait
+#   Migrations (profile tools): $C --profile tools run --rm migrate
+# Ficheiros (nomes e comentários em infra/env/*.env.example):
+#   release.env  — imagens por digest (PTM_REGISTRY + <SVC>_DIGEST, PTM_PG_IMAGE, PTM_BACKUP_SHIPPER_IMAGE) e PTM_APP_ENV.
+#   postgres.env — variáveis do infra/compose/postgres.yml e do pgbouncer.yml (redes, IPs, TLS, volume) e o URL do
+#                  migrate. É --env-file (interpolação), nunca env_file de um serviço.
+#   api.env, worker.env, web.env, edge.env — ambiente de cada serviço (env_file, em PTM_ENV_DIR).
+#   secrets/postgres/* — passwords do 1.º arranque do primário (infra/compose/postgres.secrets.yml).
+#   redis.conf — ACL com o sha256 da password (modelo: infra/compose/redis.conf.example); dono 999:1000, 0400.
+#
+# Serviços: edge (Caddy), web (Next), api, worker, pgbouncer, postgres, backup-shipper, redis, migrate (profile tools).
+# Redes: `public` (só o edge: publica a 443); `edge` 172.31.250.0/24 interna (edge, web, api; o edge tem IP fixo
+#   PTM_EDGE_IP e o web PTM_WEB_IP: só esses dois /32 são a TRUSTED_PROXY_CIDRS da API); `data` interna (api, worker, pgbouncer, postgres,
+#   redis, migrate; criada pelo compose do Postgres);
+#   `egress` (api: Turnstile, HIBP, R2; worker: Telegram, Discord, B2); `replication` externa e --internal (túnel
+#   WireGuard; infra/wireguard); `storagebox` (só o backup-shipper). Só o edge tem `ports`.
+# Todos: rootfs só de leitura + tmpfs, cap_drop ALL, no-new-privileges, não root (o Postgres arranca como root só
+#   para o entrypoint, com 5 capacidades, e passa a postgres), pids_limit, mem_limit, restart unless-stopped, logs
+#   json-file 10 MB × 5, healthcheck e depends_on com service_healthy.
+# PRÉ-REQUISITO DO DEPLOY (cartão 16, firewall.sh, cadeia DOCKER-USER): o Docker publica a 443 em todas as
+#   interfaces e contorna o ufw, e a rede `egress` não tem destino restrito. Antes de expor o VPS: 443 só dos CIDRs
+#   da Cloudflare; `egress` só para os destinos conhecidos (Turnstile, HIBP, R2, B2, Telegram, Discord) e nunca
+#   RFC1918, 169.254.0.0/16 (metadata) nem o gateway do host; `storagebox` só para a Storage Box, porta 23. As regras
+#   levam os comentários "ptm-fw:origin", "ptm-fw:egress" e "ptm-fw:storagebox"; o infra/host/ptm-host-check.sh
+#   avisa (crítico) se faltar algum.
+# Prova: infra/scripts/tests/compose-prod-lint.sh → OK: portas imagens segredos endurecimento redis redes cdn
+name: ptmarket
+
+# Postgres + backup-shipper (cartões 09/11) com as passwords do init por Docker secrets. O prod-required.env obriga o
+# release.env a dar as imagens destes dois por digest.
+include:
+  - path:
+      - compose/postgres.yml
+      - compose/postgres.secrets.yml
+    env_file: compose/prod-required.env
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+# Ficheiros do host montados um a um, só de leitura; em falta = erro (nunca uma pasta vazia criada pelo Docker).
+x-pgbouncer-ca: &pgbouncer-ca
+  type: bind
+  source: ${PTM_PGB_TLS_DIR:?}/ca.crt
+  target: /etc/ptmarket/pg-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  # Origem: só a Cloudflare chega à 443 (cartão 16: prod.caddy com Origin Certificate + mTLS, firewall DOCKER-USER).
+  # Rotas comuns a dev (infra/caddy/routes.caddy). Sem volume de dados: o certificado vem de PTM_EDGE_CERT_DIR (o
+  # Origin Certificate da Cloudflare, sem ACME), por isso /data e /config são tmpfs.
+  edge:
+    <<: *hardening
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Não root: a 443 do contentor abre sem capacidades (o Docker ≥ 20.10 põe net.ipv4.ip_unprivileged_port_start=0
+    # em cada contentor). Os ficheiros de PTM_EDGE_CERT_DIR têm de ser legíveis por este uid.
+    user: "65532:65532"
+    pids_limit: 256
+    mem_limit: 256m
+    env_file:
+      # EDGE_TRUSTED_PROXIES (só os CIDRs da Cloudflare, cartão 16).
+      - path: ${PTM_ENV_DIR:-/etc/ptmarket}/edge.env
+        required: true
+    environment:
+      EDGE_ENV: prod
+      API_UPSTREAM: api:8080
+      WEB_UPSTREAM: web:3000
+      XDG_DATA_HOME: /data
+      XDG_CONFIG_HOME: /config
+    ports:
+      - "443:443"
+    volumes:
+      - type: bind
+        source: ./caddy
+        target: /etc/caddy
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PTM_EDGE_CERT_DIR:-/etc/ptmarket/certs}
+        target: /etc/ptmarket/certs
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /data:uid=65532,gid=65532,mode=0700,size=16m
+      - /config:uid=65532,gid=65532,mode=0700,size=1m
+      - /tmp:mode=1777,size=16m
+    networks:
+      public: {}
+      edge:
+        # IPv4 fixo, fora do ip_range dos dinâmicos; com o do web, é a TRUSTED_PROXY_CIDRS (/32) da API. Inválido ou fora da rede
+        # = o Docker recusa criar o contentor.
+        ipv4_address: ${PTM_EDGE_IP:-172.31.250.10}
+    # Só a escuta TCP: com mTLS (produção) um pedido HTTPS sem certificado de cliente falharia de propósito.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  # Next (output standalone, cartão 13). CDN_PUBLIC_URL = SÓ a origem: com caminho a CSP falha fechado (cartão 19).
+  web:
+    <<: *hardening
+    image: ${PTM_REGISTRY:?}/ptmarket-web@${WEB_DIGEST:?}
+    user: "65532:65532"
+    pids_limit: 256
+    mem_limit: ${PTM_WEB_MEM_LIMIT:-512m}
+    env_file:
+      # INTERNAL_PROXY_TOKEN, PLATFORM_ADMIN_HOST.
+      - path: ${PTM_ENV_DIR:-/etc/ptmarket}/web.env
+        required: true
+    environment:
+      API_INTERNAL_URL: http://api:8080
+      CDN_PUBLIC_URL: ${PTM_CDN_PUBLIC_URL:-https://cdn.ptmarket.pt}
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    tmpfs:
+      # Cache de dados/imagens do Next (perde-se no restart; nada de negócio).
+      - /app/.next/cache:uid=65532,gid=65532,mode=0700,size=128m
+      - /tmp:mode=1777,size=32m
+    networks:
+      edge:
+        # IPv4 fixo (fora do ip_range): o Next reenvia o CF-Connecting-IP nos pedidos SSR (cartão 03), por isso a API
+        # confia nele além do edge. Um web comprometido já teria o INTERNAL_PROXY_TOKEN (poder maior que forjar o IP).
+        ipv4_address: ${PTM_WEB_IP:-172.31.250.11}
+    # Um ficheiro estático inexistente: o Next responde (404) sem chamar a API. Qualquer resposta < 500 = vivo.
+    healthcheck:
+      test:
+        - CMD
+        - /nodejs/bin/node
+        - -e
+        - "fetch('http://127.0.0.1:3000/_next/static/ptm-healthcheck',{signal:AbortSignal.timeout(2500)}).then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    <<: *hardening
+    image: ${PTM_REGISTRY:?}/ptmarket-api@${API_DIGEST:?}
+    user: "65532:65532"
+    pids_limit: 256
+    # WebP: ~600–850 MB com 2 conversões em paralelo (cartão 07).
+    mem_limit: ${PTM_API_MEM_LIMIT:-1g}
+    stop_grace_period: 30s
+    env_file:
+      # DATABASE_PRIMARY_URL/DATABASE_REPLICA_URL (PgBouncer, sslmode=verify-full), REDIS_URL, INTERNAL_PROXY_TOKEN,
+      # CSRF_KEY, PLATFORM_ADMIN_HOST, TURNSTILE_SECRET, ACCOUNT_HASH_KEY, TOTP_ENC_KEY, S3_* (R2).
+      - path: ${PTM_ENV_DIR:-/etc/ptmarket}/api.env
+        required: true
+    environment:
+      APP_ENV: ${PTM_APP_ENV:-production}
+      # A imagem escuta em 127.0.0.1 por omissão: sem isto o edge e o web não chegavam à API.
+      BIND_ADDR: 0.0.0.0:8080
+      # Só o edge (IP fixo na rede `edge`) pode mandar CF-Connecting-IP; o web, não (um web comprometido forjaria o
+      # IP). Efeito: nos pedidos SSR do Next à API vale o IP do contentor do web (README, "Compose de produção").
+      TRUSTED_PROXY_CIDRS: ${PTM_EDGE_IP:-172.31.250.10}/32,${PTM_WEB_IP:-172.31.250.11}/32
+      SHUTDOWN_GRACE_SECS: "25"
+      CDN_PUBLIC_URL: ${PTM_CDN_PUBLIC_URL:-https://cdn.ptmarket.pt}
+      STORAGE_DRIVER: s3
+    volumes:
+      - *pgbouncer-ca
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    networks:
+      - edge
+      - data
+      - egress
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *hardening
+    image: ${PTM_REGISTRY:?}/ptmarket-worker@${WORKER_DIGEST:?}
+    user: "65532:65532"
+    pids_limit: 128
+    mem_limit: ${PTM_WORKER_MEM_LIMIT:-256m}
+    # Acaba o lote da caixa negra em curso e o último Flush dos alertas.
+    stop_grace_period: 60s
+    env_file:
+      # WORKER_DATABASE_URL (PgBouncer, verify-full), REDIS_URL, WORM_* (B2, https, retenções ≥ 730/3650), ALERT_*.
+      - path: ${PTM_ENV_DIR:-/etc/ptmarket}/worker.env
+        required: true
+    environment:
+      APP_ENV: ${PTM_APP_ENV:-production}
+    volumes:
+      - *pgbouncer-ca
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    networks:
+      - data
+      - egress
+    # Redis e BD respondem com as credenciais do worker (drain-check --ping: só PING + SELECT 1, sem contagens).
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/drain-check", "--ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # PgBouncer do cartão 10 (mesmo serviço do infra/compose/pgbouncer.yml), aqui com a rede `data` do projeto.
+  pgbouncer:
+    extends:
+      file: compose/pgbouncer.yml
+      service: pgbouncer
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Fila do Asynq, caixa negra em trânsito, travões. Sem Redis a API falha fechado (503). "Descartável" numa
+  # migração planeada só depois do drain-check = 0 (cartão 12). noeviction: cheio = erro, nunca perder chaves.
+  redis:
+    <<: *hardening
+    image: redis:8.10.4-alpine@sha256:8685dec4bd1a1a8957f9dd07e9b61221c5b6fcf3d338e734838a71a1e522bb24
+    user: "999:1000"
+    pids_limit: 64
+    mem_limit: ${PTM_REDIS_MEM_LIMIT:-512m}
+    # Sem o docker-entrypoint.sh da imagem: no Redis 8 ele junta --loadmodule de todos os módulos da imagem (search,
+    # json, bloom, timeseries), que a API e o worker não usam (mais memória e mais superfície). Já corre como redis.
+    entrypoint: ["/usr/local/bin/redis-server"]
+    # O que importa vai na linha de comando (ganha ao redis.conf, que traz as ACL e o resto do modelo).
+    # maxmemory abaixo do mem_limit: folga para o fork da reescrita do AOF.
+    command:
+      - /usr/local/etc/redis/redis.conf
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory-policy
+      - noeviction
+      - --maxmemory
+      - ${PTM_REDIS_MAXMEMORY:-256mb}
+      - --dir
+      - /data
+    volumes:
+      - redisdata:/data
+      - type: bind
+        source: ${PTM_REDIS_CONF:-/etc/ptmarket/redis.conf}
+        target: /usr/local/etc/redis/redis.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:mode=1777,size=8m
+    networks:
+      - data
+    # Sem password: o utilizador ptm-health do redis.conf só pode PING. E um cliente sem autenticação TEM de levar
+    # NOAUTH: se o `user default` do redis.conf faltar (default sem password), o Redis nunca fica saudável.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning --user ptm-health --pass x ping | grep -qx PONG && redis-cli ping 2>&1 | grep -q NOAUTH
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # Migrations (papel migrator, ligação direta ao Postgres, nunca pelo PgBouncer). Corre e sai: sem healthcheck nem
+  # restart. $C --profile tools run --rm migrate
+  migrate:
+    profiles: ["tools"]
+    image: ${PTM_REGISTRY:?}/ptmarket-migrate@${MIGRATE_DIGEST:?}
+    restart: "no"
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    pids_limit: 64
+    mem_limit: 256m
+    environment:
+      # postgres://ptmarket_migrator:<password>@<PTM_PG_DATA_IP>:5432/ptmarket?sslmode=verify-full&sslrootcert=/etc/ptmarket/pg-ca.crt
+      DATABASE_URL: ${PTM_MIGRATE_DATABASE_URL:?}
+    volumes:
+      - type: bind
+        source: ${PTM_PG_TLS_DIR:?}/ca.crt
+        target: /etc/ptmarket/pg-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    networks:
+      - data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  # Só o edge: a ponte com saída por onde o Docker publica a 443.
+  public:
+    driver: bridge
+  # Interna: o web não tem saída nenhuma; a API sai só pela `egress`.
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PTM_EDGE_SUBNET:-172.31.250.0/24}
+          # Os dinâmicos (web, api) só na metade de cima: o IP fixo do edge nunca é tomado.
+          ip_range: ${PTM_EDGE_IP_RANGE:-172.31.250.128/25}
+  # Saída para a Internet (api, worker). Sem restrição de destino no Docker: a firewall de saída do host
+  # (DOCKER-USER, cartão 16, "ptm-fw:egress") é pré-requisito do deploy.
+  egress:
+    driver: bridge
+
+volumes:
+  # Descartável depois do drain-check = 0 (cartão 12); sem `name:` fixo (ptmarket_redisdata).
+  redisdata: {}

@@ -1,0 +1,19 @@
+# Vigia do host (infra/host/ptm-host-check.sh): disco, PGDATA/pg_wal, archive, backup-shipper, fila, logs do Postgres
+# e regras da firewall (DOCKER-USER, cartão 16).
+# Limiares por variável: systemctl edit ptm-host-check.service → [Service] Environment=PTM_…=…
+[Unit]
+Description=PT Market: vigia do host (disco, pg_wal, backups, logs do Postgres, firewall)
+After=docker.service
+Requires=docker.service
+OnFailure=ptm-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ptmarket/infra/host/ptm-host-check.sh
+TimeoutStartSec=120
+RuntimeDirectory=ptmarket
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

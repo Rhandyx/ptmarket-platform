@@ -1,0 +1,16 @@
+# Backups (cartão 11): retenção na Storage Box. Falha (exit ≠ 0) → aviso pelos canais ALERT_* (ptm-alert@), sem dados.
+# Contentores do projeto compose "ptmarket" (outro nome: systemctl edit ptm-backup-prune.service).
+[Unit]
+Description=PT Market: retenção na Storage Box
+After=docker.service
+Requires=docker.service
+OnFailure=ptm-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec ptmarket-backup-shipper-1 /opt/ptm-backup/prune.sh
+TimeoutStartSec=1h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

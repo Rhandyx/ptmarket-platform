@@ -194,7 +194,7 @@ grep -Eq '^host[[:space:]]' <<<"$hba" && fail "pg_hba com linhas host sem TLS"
 [ "$(su_sql "$P" 'SHOW wal_level')" = replica ] || fail "wal_level"
 [ "$(su_sql "$P" 'SHOW archive_mode')" = on ] || fail "archive_mode"
 [ "$(su_sql "$P" 'SHOW max_slot_wal_keep_size')" = 8GB ] || fail "max_slot_wal_keep_size"
-[ "$(su_sql "$P" 'SHOW log_filename')" = 'postgresql-%a.log' ] || fail "log_filename"
+[ "$(su_sql "$P" 'SHOW log_filename')" = 'postgresql-%Y%m%d-%H%M%S.log' ] || fail "log_filename"
 [ "$(su_sql "$P" 'SHOW ssl')" = on ] || fail "ssl"
 
 echo "== replication.sql: recusa password curta; depois 2x (idempotente)"

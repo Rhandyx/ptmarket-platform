@@ -1,0 +1,16 @@
+# Backups (cartão 11): dump diário da BD. Falha (exit ≠ 0) → aviso pelos canais ALERT_* (ptm-alert@), sem dados.
+# Contentores do projeto compose "ptmarket" (outro nome: systemctl edit ptm-backup-dump.service).
+[Unit]
+Description=PT Market: dump diário da BD
+After=docker.service
+Requires=docker.service
+OnFailure=ptm-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec -u postgres ptmarket-postgres-1 /opt/ptm-backup/backup-dump.sh
+TimeoutStartSec=6h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

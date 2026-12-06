@@ -1,0 +1,14 @@
+# Aviso quando uma unidade ptm-* falha (OnFailure=ptm-alert@%n.service). Só o nome da unidade, sem dados.
+# Repo do compose de produção em /opt/ptmarket (outro caminho: systemctl edit ptm-alert@.service).
+[Unit]
+Description=PT Market: aviso de falha de %i
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ptmarket/infra/host/ptm-alert.sh unit:%i "a unidade %i falhou (ver: journalctl -u %i)"
+RuntimeDirectory=ptmarket
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full

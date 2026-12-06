@@ -1,0 +1,10 @@
+[Unit]
+Description=PT Market: base semanal (PITR) (temporizador)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

@@ -82,7 +82,8 @@ PGB_S_IP=$SD.20
 echo "== imagens"
 docker build -q -t "$IMAGE" "$INFRA/postgres" >/dev/null
 docker pull -q "$PGB_IMAGE" >/dev/null
-docker network create --subnet "$R.0/24" "$ID-repl" >/dev/null
+# --internal: senão o Postgres recusa arrancar (guarda de saída do entrypoint, épico 05/14).
+docker network create --internal --subnet "$R.0/24" "$ID-repl" >/dev/null
 
 # TLS descartável: uma CA; Postgres com os IPs dos dois nós (verify-full); PgBouncer com o seu IP na rede `data`.
 mkdir -p "$TMP/tls" "$TMP/pgb-tls"

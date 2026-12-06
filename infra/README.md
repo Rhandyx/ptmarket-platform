@@ -300,21 +300,25 @@ As rotas são as da produção: `caddy/Caddyfile` + `caddy/routes.caddy` (comuns
 `postgres/conf/pg_hba.prod.conf` (modelo). Imagem: a mesma `postgres/Dockerfile`. A 5432 nunca é publicada.
 - **Rede:** aplicações e migrations pela rede interna `data` (as migrations ligam direto como migrator, nunca pelo
   PgBouncer); replicação pela rede externa `replication` (ponta do túnel WireGuard, criada fora deste ficheiro).
-  **Dívida (cartões 14/16):** o encaminhamento do túnel WireGuard até à rede `replication`.
+  Encaminhamento do túnel WireGuard até à rede `replication`: secção "WireGuard e rede de replicação" (épico 05/14,
+  modelo; o firewall é do cartão 16).
   `listen_addresses` = os dois IPs fixos do contentor. Variáveis no topo do compose; ficheiro de ambiente do VPS
   nunca versionado.
 - **pg_hba:** superuser só pelo socket (`peer`, `docker exec -u postgres`); app/worker/migrator só `hostssl` de
   `PTM_PG_DATA_SUBNET` (scram); replicação só `hostssl replication ptmarket_replicator PTM_PG_REPLICATION_CIDR`.
   O entrypoint valida os CIDRs (IPv4, octetos ≤ 255; replicação só /24 a /32) e recusa `trust` e `0.0.0.0/0`/`::/0`.
-  **Dívida (cartões 10/14):** os clientes (API, worker, migrations, PgBouncer) ligam com `sslmode=verify-full` e o
-  `ca.crt`.
+  Clientes (épico 05/14): API e worker → PgBouncer e migrate → Postgres com `sslmode=verify-full` + `sslrootcert`
+  (só o `ca.crt`, montado só de leitura); provado com sqlx e pgx (secção "Compose de produção").
 - **Contentor:** `cap_drop: ALL` + só CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID (entrypoint oficial) e
-  `no-new-privileges`. O standby não leva as passwords do init (`${VAR:-}`). **Dívida (cartão 14):** o `init/` ler
-  `*_FILE`/Docker secrets e `\getenv` em vez de `psql -v` (hoje as passwords passam no argv do psql do init).
+  `no-new-privileges`. O standby não leva as passwords do init (`${VAR:-}`). Épico 05/14: rootfs só de leitura (tmpfs
+  `/run/ptm-pg`, `/var/run/postgresql`, `/tmp`), `pids_limit`, `mem_limit` (`PTM_PG_MEM_LIMIT`, 2g), `shm_size`, logs
+  10m × 5; passwords do init por `<NOME>` ou `<NOME>_FILE` (Docker secrets no compose de produção) e `\getenv` no
+  psql (nunca no argv); recusa arrancar se a rede `replication` lhe der rota por omissão.
 - **TLS:** `PTM_PG_TLS_DIR` (sem `:`) com `server.crt`, `server.key` e `ca.crt` (o mesmo nos dois nós: na promoção
   trocam de papel); copiados para o tmpfs `/run/ptm-pg`. O standby liga com `sslmode=verify-full`.
-- **Logs:** jsonlog em `$PGDATA/log/postgresql-<dia>.json`, um por dia da semana, reescrito ao fim de 7 dias
-  (`log_rotation_age=1d`, `log_rotation_size=100MB`; a rotação por tamanho não trunca, por isso não é teto rígido).
+- **Logs:** jsonlog em `$PGDATA/log/postgresql-<AAAAMMDD-HHMMSS>.json`, um ficheiro novo por hora ou a cada 64 MB;
+  retenção e avisos pelo host (`infra/host/ptm-host-check.sh`: aviso a partir de 1 GB, apaga só depois de 30 dias ou
+  com o disco em risco; secção "Compose de produção").
 - **WAL:** `wal_level=replica`, 5 senders/5 slots, `wal_keep_size=1GB`, `archive_mode=on` com
   `archive_command` dos backups e `archive_timeout=60` (secção "Backups da BD", épico 05/11; o `archive_mode` exige
   reinício, por isso já nasce ligado).
@@ -495,7 +499,9 @@ pela rede), que **não tem rede de saída** e só escreve na fila local; `ship.s
   16:** o firewall de saída (`DOCKER-USER`) limita essa rede ao IP da Storage Box, porta 23 (defesa em profundidade
   para o shipper). Nos testes, o `backup-restore-test.sh` publica a 5432 num encaminhador descartável (rede de teste +
   `data`, que continua interna); o `pg-replication-test.sh` constrói também a imagem do shipper. Em produção não há
-  porta publicada. **Subir só com o wrapper** `infra/scripts/pg-up.sh <ficheiro-de-ambiente> [-p projeto]`: corre
+  porta publicada. Em produção sobe com o `infra/docker-compose.prod.yml` (épico 05/14); a guarda do entrypoint do
+  Postgres recusa uma rede `replication` com saída mesmo sem o wrapper. **Sozinho, subir só com o wrapper**
+  `infra/scripts/pg-up.sh <ficheiro-de-ambiente> [-p projeto]`: corre
   `infra/scripts/check-pg-networks.sh` com o `PTM_PG_REPLICATION_NETWORK` do ficheiro (falha se a rede externa
   `replication` não for `--internal`; senão o Postgres voltava a ter saída) e só depois `docker compose ... up -d --wait`.
 - **Fila local** (`/var/lib/ptm-backup-spool`, volume próprio), criada pelo entrypoint do Postgres: raiz e `wal/` 0750
@@ -534,7 +540,8 @@ pela rede), que **não tem rede de saída** e só escreve na fila local; `ship.s
   (exit 1 no fim). Só apaga
   dentro de `BACKUP_SFTP_PATH` e só nomes com o formato exato; `BACKUP_PRUNE_DRY_RUN=1` só lista. RGPD: um dado
   apagado sai dos backups quando estes expiram (máx. 12 meses).
-- **Cron no VPS (cartão 14):** base semanal, dump diário (contentor do Postgres), prune diário (shipper). Falha =
+- **Temporizadores no VPS (épico 05/14, `infra/host/systemd/ptm-backup-{dump,base,prune}.timer`):** base semanal,
+  dump diário (contentor do Postgres), prune diário (shipper); falha → `ptm-alert@` (Telegram/Discord). Falha =
   exit ≠ 0 + uma linha JSON (`{"ts","event":"backup_*","status":"error","step","detail"}`; do archive vai para o log
   do Postgres, do envio para `docker logs <shipper>`). **Alertas para o cartão 14:** qualquer `"status":"error"`
   (incl. `step` `conflict`, `verify`, `spool_full`) e `"status":"warning"` (`spool_high`); `pg_stat_archiver.failed_count`
@@ -606,3 +613,166 @@ Quatro imagens `ptmarket/{api,worker,web,migrate}:<tag>`, sempre `linux/amd64`, 
   também. O Next também faz o build no builder nativo (sob qemu rebenta); o único addon nativo traçado (sharp) é trocado pelo da
   plataforma alvo com `npm ci --os/--cpu/--libc` e qualquer outro addon nativo falha o build. Sem tolerância a SIGSEGV.
   Num builder amd64 nativo nada disto se aplica. Bases fixadas por tag + `@sha256:`; ao subir uma, atualizar tag e digest juntos.
+
+## Compose de produção (épico 05, cartão 14)
+`docker-compose.prod.yml`: edge (Caddy), web, api, worker, pgbouncer, postgres, backup-shipper, redis e migrate
+(profile `tools`). Um VPS Debian vazio com Docker e este repo em `/opt/ptmarket` serve a plataforma; o mesmo ficheiro
+serve o staging (só mudam os ficheiros de `/etc/ptmarket` e `PTM_APP_ENV=staging`).
+- **PRÉ-REQUISITO DO DEPLOY — firewall do host (cartão 16, `firewall.sh`, cadeia `DOCKER-USER`):** o Docker publica a
+  443 em todas as interfaces e passa à frente do ufw, e a rede `egress` não restringe destinos. Antes de expor o VPS:
+  443 só dos CIDRs da Cloudflare (comentário `ptm-fw:origin`); `egress` só para os destinos conhecidos (Turnstile,
+  HIBP, R2, B2, Telegram, Discord) e nunca RFC1918, `169.254.0.0/16` (metadata) nem o gateway do host
+  (`ptm-fw:egress`); `storagebox` só para a Storage Box, porta 23 (`ptm-fw:storagebox`). O `ptm-host-check` avisa
+  (CRÍTICO, a cada hora) enquanto faltar alguma destas regras marcadas ou a cadeia não for legível. Sem isto o deploy
+  não se faz.
+- **Ficheiros do VPS** (nunca no git; nomes e comentários em `env/*.env.example`): `release.env` (imagens por digest,
+  `PTM_APP_ENV`, rede `edge`) e `postgres.env` (redes, IPs, TLS, volume, passwords do PgBouncer, URL do migrate) são
+  `--env-file` (interpolação); `api.env`, `worker.env`, `web.env`, `edge.env` são `env_file` de cada serviço
+  (`PTM_ENV_DIR`, omissão `/etc/ptmarket`); `secrets/postgres/{postgres,migrator,app,worker}_password` (Docker secrets
+  do 1.º arranque, `compose/postgres.secrets.yml`); `redis.conf` (modelo `compose/redis.conf.example`, dono `999:1000`,
+  0400); TLS do Postgres e do PgBouncer (`ca.crt` 0644: vai sozinho para api, worker e migrate); `certs/` do edge
+  (cartão 16, legível pelo uid 65532). Tudo root 0600 salvo onde o dono tem de ser o uid do contentor.
+- **Repo no VPS:** `/opt/ptmarket` com dono root e sem escrita para mais ninguém (`chown -R root:root /opt/ptmarket &&
+  chmod -R go-w /opt/ptmarket`): as unidades `ptm-*` correm como root os scripts de `/opt/ptmarket/infra/host` e o
+  compose monta `infra/` nos contentores; quem escrever lá ganha root.
+- **Comandos:** `C="docker compose --env-file /etc/ptmarket/release.env --env-file /etc/ptmarket/postgres.env -f infra/docker-compose.prod.yml"`.
+  1.º arranque: firewall (acima) → `docker network create --internal … ptmarket-replication` (secção WireGuard) →
+  `$C pull` → `$C up -d --wait postgres` (init com as passwords dos secrets) → `bootstrap/prod-hardening.sql`
+  (superuser, como na secção do Postgres) → `$C --profile tools run --rm migrate` → `bootstrap/event-triggers.sql`
+  (+ `replication.sql`) → `$C up -d --wait`. Deploy normal: `$C pull && $C up -d --wait` (migrations antes, regra
+  expand/contract do cartão 01; o encadeamento é do cartão 15).
+- **Imagens:** `${PTM_REGISTRY}/ptmarket-<svc>@${<SVC>_DIGEST}` para api, worker, web, migrate; `PTM_PG_IMAGE` e
+  `PTM_BACKUP_SHIPPER_IMAGE` por digest, obrigatórias (`compose/prod-required.env` faz o `config` falhar sem elas: senão
+  o compose do Postgres usava as omissões locais e um `pull` ia ao Docker Hub). Terceiros só caddy, redis e o
+  PgBouncer da CloudNativePG, fixados por tag + digest (o lint recusa outros). O Redis de produção é o 8.10.4 (o de dev
+  continua 8.0, sem digest).
+- **Composição:** `include` do `compose/postgres.yml` + `compose/postgres.secrets.yml` (lista = override); o PgBouncer
+  entra por `extends` do `compose/pgbouncer.yml` (com `include` a rede `data`, externa lá, fundia-se como externa e não
+  era criada; e assim ganha `depends_on: postgres`). O projeto chama-se `ptmarket`: contentores `ptmarket-<svc>-1`,
+  volumes `ptmarket-pgdata` (`PTM_PG_VOLUME`), `ptmarket_backup-spool`, `ptmarket_redisdata`, rede `ptmarket_storagebox`
+  (o `ptmarket-db_*` do `pg-up.sh` só vale para o compose do Postgres sozinho; cartão 16: firewall nesta).
+- **Redes:** `public` (bridge, só o edge, onde o Docker publica a 443); `edge` 172.31.250.0/24 **interna** (edge, web,
+  api; `PTM_EDGE_SUBNET`); `data` interna (do compose do Postgres); `egress` (api, worker); `replication` externa e
+  `--internal`; `storagebox` (só o shipper). O web não tem saída nenhuma; o Postgres e o Redis só redes internas. Só o
+  edge tem `ports` (443).
+- **IP real do cliente:** o edge tem IP fixo na rede `edge` (`PTM_EDGE_IP`, omissão 172.31.250.10, fora do
+  `PTM_EDGE_IP_RANGE` dos dinâmicos, 172.31.250.128/25), o web também (`PTM_WEB_IP`, omissão 172.31.250.11) e a
+  `TRUSTED_PROXY_CIDRS` da API é só `<PTM_EDGE_IP>/32,<PTM_WEB_IP>/32`, posta pelo compose (as mesmas variáveis: não
+  podem divergir; IP inválido ou fora da rede = o Docker recusa o contentor; o lint confirma). Nenhum outro contentor
+  da rede `edge` (nem um dinâmico) pode mandar `CF-Connecting-IP`. O web é de confiança porque o Next reenvia o IP real
+  nos pedidos SSR (cartão 03): sem isso todos os pedidos SSR contariam como um só IP nos travões (a pesquisa, 60/min por
+  IP, ficaria partilhada pelo site inteiro). Risco aceite: um web comprometido forja o IP, mas já teria o
+  `INTERNAL_PROXY_TOKEN` (poder maior).
+- **Endurecimento (todos):** `read_only` + tmpfs onde escrevem (`/tmp`; web `/app/.next/cache`; edge `/data` e `/config`;
+  Postgres `/run/ptm-pg`, `/var/run/postgresql`), `cap_drop: ALL` (só o Postgres tem `cap_add`, as 5 do entrypoint
+  oficial; o edge abre a 443 como uid 65532 sem capacidades porque o Docker põe `ip_unprivileged_port_start=0` em cada
+  contentor), `no-new-privileges`, utilizador não root (Postgres: root só no entrypoint, depois `postgres`),
+  `pids_limit`, `mem_limit` (api 1g para o WebP; web 512m; worker 256m; redis 512m com `maxmemory` 256mb; Postgres
+  2g), logs `json-file` 10 MB × 5, `restart: unless-stopped`, healthchecks e `depends_on: service_healthy` (edge → web,
+  api; web → api; api → postgres, pgbouncer, redis; worker → pgbouncer, redis; pgbouncer, migrate → postgres).
+- **Healthchecks:** api = binário `healthcheck`; web = `node` com `fetch` de um estático inexistente (resposta < 500,
+  sem chamar a API); edge = escuta TCP na 443 (com mTLS um HTTPS sem certificado de cliente falha de propósito); redis
+  = `PING` pelo utilizador `ptm-health` (só PING, sem password) E um cliente sem autenticação tem de levar `NOAUTH`
+  (sem o `user default` com password no `redis.conf`, o Redis nunca fica saudável); worker = `drain-check --ping`
+  (Redis + BD com as credenciais do worker).
+- **API:** `APP_ENV=${PTM_APP_ENV:-production}`, `BIND_ADDR=0.0.0.0:8080` (a imagem escuta em 127.0.0.1),
+  `SHUTDOWN_GRACE_SECS=25` com `stop_grace_period: 30s`, `STORAGE_DRIVER=s3`, `CDN_PUBLIC_URL` = SÓ a origem
+  (`https://cdn.ptmarket.pt`, igual no web: com caminho a CSP do web falha fechado). Worker: `stop_grace_period: 60s`.
+- **Clientes Postgres com TLS verificado:** `DATABASE_PRIMARY_URL`/`WORKER_DATABASE_URL` =
+  `postgres://<papel>:<pw>@<PTM_PGB_IP>:6432/ptmarket?sslmode=verify-full&sslrootcert=/etc/ptmarket/pg-ca.crt` e o do
+  migrate direto ao `PTM_PG_DATA_IP:5432`. Medido (06/12): sqlx (API e sqlx-cli) e pgx (worker) aceitam `sslrootcert`
+  no URL e verificam o IP no SAN (TLS 1.3 no `SHOW CLIENTS`); um nome fora do SAN é recusado (sqlx: `certificate not
+  valid for name`; pgx: `BD inacessível`). Passwords em hex (`openssl rand -hex 32`): entram nos URLs sem escapes.
+- **Passwords do init:** `init/01-roles.sh` lê `<NOME>_FILE` ou `<NOME>` (as duas = recusado; vazia ou com mudança de
+  linha = recusado) e passa-as ao psql pelo ambiente + `\getenv` (antes iam no argv, visível no `ps` do host). No
+  compose de produção são Docker secrets (ficheiros root 0600); o entrypoint, como root, copia-os para o tmpfs (postgres
+  0400) só no 1.º arranque e o `01-roles.sh` apaga as cópias; o ambiente do contentor fica só com os caminhos. Dev e
+  testes continuam pelo ambiente. **Logs:** o `CREATE ROLE … PASSWORD` chega ao servidor em claro; a sessão do
+  `01-roles.sh` (e o `replication.sql`, à volta do CREATE/ALTER ROLE) desliga antes `pgaudit.log`, `log_statement`,
+  `log_min_duration_statement` e põe `log_min_error_statement = panic`, por isso nada fica em `$PGDATA/log` nem no
+  `docker logs` (provado: 0 ocorrências das passwords). Quem definir passwords à mão (ex.: depois de um restauro de
+  dump) faz o mesmo na sessão, como superuser: `SET pgaudit.log = 'none'; SET log_statement = 'none';
+  SET log_min_error_statement = panic;` antes do `ALTER ROLE … PASSWORD`.
+- **Redis:** `appendonly yes`, `appendfsync everysec`, `maxmemory-policy noeviction` e `maxmemory` na linha de comando
+  (ganham ao `redis.conf`). Arranca sem o entrypoint da imagem (no Redis 8 juntava os módulos search/json/bloom/
+  timeseries). ACL no `redis.conf`: sem `requirepass`; a aplicação é o utilizador `default` (o Asynq ignora o
+  utilizador do URL) com password (só o sha256 no ficheiro), `-@dangerous` (FLUSHALL, KEYS, CONFIG, SHUTDOWN,
+  REPLICAOF, MIGRATE, INFO, CLIENT KILL, ACL, MODULE, …) e `-@scripting` exceto EVAL/EVALSHA (+ SCRIPT LOAD/EXISTS):
+  sem FUNCTION LOAD. Provado no stack: API, worker (Asynq com Lua), `drain-check` e o PING do healthcheck com o
+  `ACL LOG` vazio. `REDIS_URL` = `redis://:<password>@redis:6379/0`. Sem Redis a API dá 503 (falha fechado).
+  Descartável numa migração planeada só depois do `drain-check` = 0 (cartão 12).
+- **Edge:** `EDGE_ENV=prod` → `caddy/sites/prod.caddy` (cartão 16: Origin Certificate em `PTM_EDGE_CERT_DIR` + mTLS;
+  até lá o edge de produção não arranca). Sem volume de dados (`/data` em tmpfs): o certificado é um ficheiro, sem ACME.
+- **Logs do Postgres (prova do pgaudit; não vão para o WORM):** `prod.conf` abre um ficheiro novo por hora ou a cada
+  64 MB, com a hora ao segundo no nome (nunca reabre um antigo). O `ptm-host-check.timer` (5 min):
+  - a partir de `PTM_PG_LOG_ALERT_MB` (1024) no total: aviso CRÍTICO e **não apaga nada** (uma inundação de ligações
+    não empurra provas para fora);
+  - por idade: só apaga os de mais de `PTM_PG_LOG_MIN_DAYS` (30) dias;
+  - por espaço: só quando o volume do PGDATA fica com menos de `PTM_PG_LOG_DISK_MIN_FREE_PCT` (10 %) livre, apaga os
+    mais antigos até voltar ao limiar, com aviso CRÍTICO antes e depois (para o Postgres não parar por disco cheio);
+  - nunca o ficheiro em escrita (nem o irmão `.log` da mesma hora).
+  Consumo normal estimado ~20–50 MB/dia (ligações + DDL/papéis): 30 dias ≈ 0,6–1,5 GB, por isso o aviso dos 1024 MB
+  pode disparar perto do fim do mês com tráfego normal; ajustar `PTM_PG_LOG_ALERT_MB` ao disco do VPS e ao uso medido.
+  **Risco residual:** uma inundação longa pode encher o disco; aí ganham os dados (apagam-se os logs mais antigos, com
+  avisos CRÍTICOS e registo no journal do que foi apagado) e esses dias de pgaudit perdem-se. Mitigação: o aviso de
+  volume chega muito antes (1 GB vs. o disco), o travão de ligações/Hosts da API e o firewall do cartão 16; guardar
+  fora do VPS (ex.: copiar os logs para a Storage Box) fica como evolução se o owner o pedir.
+- **Vigia do host e alertas (`infra/host/`):** `ptm-alert.sh <chave> <mensagem>` envia pelos canais do worker (lê só os
+  `ALERT_TELEGRAM_*`/`ALERT_DISCORD_WEBHOOK_URL` do `worker.env`, linha a linha, nunca executado; token e webhook
+  nunca no argv do curl; mensagem sem caracteres de controlo; um aviso por chave por hora; mensagens só com nomes de
+  unidades, percentagens e MB). `ptm-host-check.sh` (timer de 5 min): disco do host (`PTM_DISK_PATHS`, ≥ 85 %), volume
+  do PGDATA (≥ 80 %), `pg_wal` (≥ 6144 MB: archive parado ou slot atrasado; Médio 4 do cartão 11), archive a falhar ou
+  parado > 15 min, backup-shipper não `healthy`, fila com ficheiros > 60 min, logs do Postgres (acima) e regras
+  marcadas da firewall. Limiares por variável (`systemctl edit ptm-host-check.service` → `Environment=PTM_…=…`).
+  Backups: `ptm-backup-dump.timer` (03:15), `ptm-backup-base.timer` (domingo 04:00), `ptm-backup-prune.timer` (05:30);
+  qualquer unidade que falhe chama `ptm-alert@<unidade>`. Instalar: `cp infra/host/systemd/* /etc/systemd/system/ &&
+  systemctl daemon-reload && systemctl enable --now ptm-host-check.timer ptm-backup-dump.timer ptm-backup-base.timer
+  ptm-backup-prune.timer` (repo noutro caminho ou outro nome de projeto: `systemctl edit`).
+- **`docker compose up` direto (dívida 5 do cartão 11):** fechada no próprio Postgres: o entrypoint corre o
+  `postgres/no-egress-guard.sh` e recusa arrancar (exit 64, em ciclo pelo `restart`) se a rota por omissão do contentor
+  sair pela interface da rede `replication` (rede externa sem `--internal`); uma rede em falta faz o `up` falhar
+  (`external`). O compose não verifica o `internal` de uma rede externa (medido), daí a guarda. O `pg-up.sh` continua a
+  verificar antes.
+- **Prova:** `infra/scripts/tests/compose-prod-lint.sh` → `OK: portas imagens segredos endurecimento redis redes cdn`
+  (sem Docker daemon nem imagens: `docker compose config` com valores fictícios gerados numa pasta temporária; corre
+  também a guarda de saída contra tabelas de rotas fictícias); `--self-test` corre ainda 33 casos maus (cada um tem de
+  chumbar na verificação certa). Stack local (imagens `:local` do cartão 13, `-p ptm-prodtest`, override só de teste
+  com a 443 em 127.0.0.1:8443, site Caddy de teste com certificado autoassinado, `STORAGE_DRIVER=none`): `up --wait`
+  com tudo saudável (incluindo o worker), migrate (profile tools) aplicou as 40 migrations com verify-full,
+  `/health/ready` → 200, `https://lojaportugal.pt:8443/` → 200 pelo edge, `/health/ready` pelo edge → 404, Postgres
+  com rede de replicação sem `--internal` → exit 64.
+- **Dívida do 14:** (1) O `pg_hba.prod.conf` não deixa o PgBouncer do VPS novo entrar no primário antigo pelo túnel
+  (secção WireGuard; cartão 17). (2) Encaminhamento WireGuard e regras `DOCKER-USER` só em modelo (não provados;
+  cartão 16, que tem de usar os comentários `ptm-fw:*`). (3) IP de SSR nos travões por IP (acima; cartão 17). (4)
+  Unidades systemd não provadas num host real (sintaxe verificada com `systemd-analyze verify`). (5) Logs do pgaudit só
+  no VPS (risco residual acima).
+
+## WireGuard e rede de replicação (épico 05, cartão 14; modelo)
+Modelo em `wireguard/wg-ptm.conf.example` (sem chaves nem IPs reais). Não sobe em dev nem nos testes.
+- **Endereços:** a rede Docker `ptmarket-replication` é a MESMA /16 nos dois VPS (ex.: `10.88.0.0/16`), `--internal`,
+  com a ponte `br-ptmrepl` e cada VPS com a sua /24 de IPs (`--ip-range`: A `10.88.1.0/24`, B `10.88.2.0/24`). Postgres
+  `10.88.1.10` / `10.88.2.10` (`PTM_PG_REPLICATION_IP`, no SAN dos certificados); `PTM_PG_REPLICATION_CIDR` de cada
+  um = o **/32** do Postgres do outro (A: `10.88.2.10/32`; B: `10.88.1.10/32`).
+- **Como a ponta do túnel chega à rede:** para os contentores a /16 inteira está "ligada", por isso o pacote para um IP
+  do outro VPS sai pela ponte; com `proxy_arp` na `br-ptmrepl` o host responde por ARP por esses `10.88.x.y` (os que
+  têm rota pela `wg-ptm`, ou seja os /32 do `AllowedIPs`, criados pelo `wg-quick`) e encaminha pelo túnel. Os IPs
+  chegam intactos (sem NAT), por isso o `pg_hba` do outro lado vê o IP real. O Docker descarta, **por interface**, o
+  que entra ou sai da ponte de uma rede `--internal` para outra interface: sem as regras ACCEPT da `DOCKER-USER`
+  (avaliadas antes) nada passa. Nenhum contentor ganha rota por omissão. `AllowedIPs` só /32: o túnel do outro, o
+  Postgres do outro e, só no VPS do primário antigo e só durante o cutover, o PgBouncer do VPS novo. Ordem no
+  arranque: rede Docker → `wg-quick@wg-ptm` → compose.
+- **Firewall mínima (cartão 16, `firewall.sh`):** `INPUT`: UDP 51820 só do IP público do outro VPS, o resto da 51820
+  descartado. `DOCKER-USER` (antes das regras do Docker): aceitar
+  `-i br-ptmrepl -o wg-ptm -p tcp -s <Postgres local>/32 -d <Postgres do outro>/32 --dport 5432` (e, no VPS novo
+  durante o cutover, `-s <PgBouncer local>/32`), `-i wg-ptm -o br-ptmrepl -p tcp -s <Postgres do outro>/32
+  -d <Postgres local>/32 --dport 5432` (e, no primário antigo durante o cutover, `-s <PgBouncer do VPS novo>/32`),
+  `ESTABLISHED,RELATED` nos dois sentidos; tudo o resto de/para `wg-ptm` descartado. Nunca `AllowedIPs = 0.0.0.0/0`.
+- **Cutover (PgBouncer do VPS novo → primário antigo):** o PgBouncer de B entra também na rede de replicação de B
+  (`docker network connect --ip 10.88.2.20 ptmarket-replication ptmarket-pgbouncer-1`) e liga ao primário antigo
+  pelo IP de replicação dele (`PTM_PGB_PRIMARY_HOST=10.88.1.10`, no SAN; verify-full). No cutover:
+  `pgbouncer-pause.sh` (em B) → `pg-fence.sh` (A) → `pg-promote.sh` (B) →
+  `PTM_PGB_PRIMARY_HOST=<PTM_PG_DATA_IP de B> pgbouncer-resume.sh` (o resume troca o destino para o novo primário
+  local) → atualizar o `postgres.env` de B → tirar o PgBouncer da rede de replicação, o `10.88.2.20/32` do `AllowedIPs`
+  de A e as regras dele. **Falta (cartão 17):** o `pg_hba.prod.conf` só aceita `ptmarket_app`/`ptmarket_worker` da
+  `PTM_PG_DATA_SUBNET`; o primário antigo precisa, só durante o cutover, de
+  `hostssl ptmarket ptmarket_app,ptmarket_worker <IP do PgBouncer de B>/32 scram-sha-256`.

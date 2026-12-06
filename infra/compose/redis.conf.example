@@ -1,0 +1,36 @@
+# Modelo do /etc/ptmarket/redis.conf do compose de produção (épico 05/14). O ficheiro real fica fora do git, no VPS,
+# com dono 999:1000 (utilizador redis da imagem) e modo 0400.
+# Os parâmetros que não podem falhar vão na linha de comando do compose e ganham a este ficheiro:
+#   appendonly yes, appendfsync everysec, maxmemory-policy noeviction, maxmemory (PTM_REDIS_MAXMEMORY), dir /data.
+#
+# ACL (sem requirepass). A API (redis-rs), o worker e o Asynq autenticam só com a password (o Asynq ignora o
+# utilizador do URL), por isso a aplicação é o utilizador `default`: password obrigatória (só o sha256 fica aqui) e
+# sem os comandos perigosos. REDIS_URL de api.env e worker.env: redis://:<password>@redis:6379/0.
+#   PW=$(openssl rand -hex 32)                       # hex: entra no URL sem escapes
+#   printf %s "$PW" | sha256sum                       # → <sha256> (64 hex) na linha abaixo
+# Linha real, sem o "#" inicial e com o sha256:
+#   user default on #<sha256> ~* &* +@all -@dangerous -@scripting +eval +evalsha +eval_ro +evalsha_ro +script|load +script|exists
+# -@dangerous: FLUSHALL, FLUSHDB, KEYS, CONFIG, DEBUG, SHUTDOWN, REPLICAOF/SLAVEOF, MIGRATE, RESTORE, SAVE, MONITOR,
+#   SORT, INFO, CLIENT KILL/LIST, ACL, MODULE, … (nenhum usado pela API, pelo worker, pelo Asynq nem pelo drain-check;
+#   o Asynq só usa INFO no painel, que não corre aqui). -@scripting e depois só EVAL/EVALSHA (os Lua da API e do
+#   Asynq; dentro dos scripts as ACL valem na mesma) + SCRIPT LOAD/EXISTS: sem FUNCTION LOAD (código persistente).
+# Healthcheck do compose: só PING, sem password (o utilizador não pode fazer mais nada).
+user ptm-health on nopass -@all +ping
+
+# Só na rede interna `data`.
+bind 0.0.0.0
+port 6379
+protected-mode yes
+
+# Persistência: AOF (linha de comando) + snapshot de reserva.
+save 900 1
+save 300 100
+aof-use-rdb-preamble yes
+# Sem acesso a ficheiros fora de /data.
+enable-protected-configs no
+enable-debug-command no
+enable-module-command no
+
+# Logs para o stdout do contentor (json-file 10 MB × 5 no compose).
+loglevel notice
+logfile ""

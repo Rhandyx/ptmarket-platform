@@ -6,11 +6,18 @@
 # Variáveis (num ficheiro de ambiente do VPS, nunca versionado):
 #   POSTGRES_PASSWORD, PTM_MIGRATOR_PASSWORD, PTM_APP_PASSWORD, PTM_WORKER_PASSWORD — só no 1.º arranque do
 #     primário (init/01-roles.sh); o standby não as leva. O superuser só entra pelo socket (peer), nunca por TCP.
+#     Em vez de cada uma, <NOME>_FILE = ficheiro (Docker secret): é o que o compose de produção usa
+#     (infra/compose/postgres.secrets.yml, ficheiros em PTM_PG_SECRETS_DIR, root 0600); o entrypoint copia-os para o
+#     tmpfs (dono postgres, 0400) só no 1.º arranque e o init/01-roles.sh apaga as cópias depois de criar os papéis.
+#     As duas formas ao mesmo tempo = recusado. Nos arranques seguintes os *_FILE são ignorados.
 #   PTM_PG_DATA_SUBNET + PTM_PG_DATA_IP — rede interna `data` (nome PTM_PG_DATA_NETWORK) e IP fixo do Postgres.
 #   PTM_PG_REPLICATION_NETWORK + PTM_PG_REPLICATION_IP — rede externa da replicação e IP fixo do Postgres nela.
 #   PTM_PG_REPLICATION_CIDR — CIDR IPv4 do túnel WireGuard (/24 a /32), de onde vem o standby; única origem de
 #     replicação.
 # Um PGDATA com o marcador PTM_FENCED (infra/scripts/pg-fence.sh) recusa arrancar (exit 64).
+# Sem saída (épico 05/14): o entrypoint recusa arrancar (exit 64) se a rota por omissão do contentor sair pela
+#   interface da rede `replication` (= rede externa que não é --internal). Fecha o caso do `docker compose up`
+#   direto, sem o infra/scripts/pg-up.sh (que continua a verificar antes de subir).
 #   PTM_PG_TLS_DIR — pasta com server.crt, server.key e ca.crt (montada só de leitura).
 #   PTM_PG_VOLUME — volume do PGDATA (o pg-standby-init.sh enche-o antes do 1.º arranque do standby).
 #   PTM_BACKUP_CONFIG_DIR — pasta da configuração dos backups (omissão /etc/ptmarket/backup; épico 05/11, ver
@@ -19,6 +26,7 @@
 #                 VPS), allowed_signers;
 #     shipper/  — backup.env, ssh_key, known_hosts, allowed_signers.
 #   PTM_BACKUP_SHIPPER_IMAGE — imagem do backup-shipper (omissão ptmarket/backup-shipper:1; infra/backup/shipper).
+#   PTM_PG_MEM_LIMIT (omissão 2g), PTM_PG_SHM_SIZE (omissão 256m) — limites do contentor (épico 05/14).
 # Backups (épico 05/11): o Postgres NÃO tem rede de saída. O archive_command e os scripts de infra/backup só escrevem
 #   na fila local (volume backup-spool, já cifrada e assinada); o contentor backup-shipper é o ÚNICO ligado à rede
 #   `storagebox` e envia a fila por sftp para a Storage Box (porta 23). O firewall de saída (DOCKER-USER, cartão 16)
@@ -33,6 +41,17 @@ services:
     image: ${PTM_PG_IMAGE:-ptmarket/postgres:18.1-pgaudit}
     restart: unless-stopped
     stop_grace_period: 120s
+    # Endurecimento (épico 05/14): rootfs só de leitura; escreve no volume do PGDATA, na fila dos backups e nos tmpfs.
+    read_only: true
+    pids_limit: 512
+    mem_limit: ${PTM_PG_MEM_LIMIT:-2g}
+    # /dev/shm: memória partilhada dinâmica (consultas paralelas); o Docker dá 64 MB por omissão.
+    shm_size: ${PTM_PG_SHM_SIZE:-256m}
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
     # Só o que o entrypoint oficial (chown, gosu) e o passo abaixo (install -o postgres) precisam.
@@ -57,12 +76,29 @@ services:
           exit 64
         fi
         # 1.º arranque de um primário (PGDATA sem PG_VERSION; um standby já o traz do pg_basebackup): sem passwords
-        # vazias.
+        # vazias. Cada uma vem do ambiente OU de <NOME>_FILE (Docker secret, root 0600 no host): o ficheiro é copiado
+        # para o tmpfs, dono postgres 0400 (o init corre como postgres; o init/01-roles.sh apaga as cópias no fim).
+        ptm_pw="POSTGRES_PASSWORD PTM_MIGRATOR_PASSWORD PTM_APP_PASSWORD PTM_WORKER_PASSWORD"
         if [ ! -s "$$PGDATA/PG_VERSION" ]; then
-          for v in POSTGRES_PASSWORD PTM_MIGRATOR_PASSWORD PTM_APP_PASSWORD PTM_WORKER_PASSWORD; do
-            [ -n "$${!v:-}" ] || { echo "postgres.yml: 1.º arranque do primário com $$v vazia; recusado" >&2; exit 64; }
+          for v in $$ptm_pw; do
+            f=$${v}_FILE
+            if [ -n "$${!f:-}" ]; then
+              [ -z "$${!v:-}" ] || { echo "postgres.yml: $$v e $$f definidas ao mesmo tempo; recusado" >&2; exit 64; }
+              [ -f "$${!f}" ] && [ -s "$${!f}" ] || { echo "postgres.yml: $$f ilegível ou vazio; recusado" >&2; exit 64; }
+              install -d -o postgres -g postgres -m 0700 /run/ptm-pg/secrets
+              install -o postgres -g postgres -m 0400 "$${!f}" "/run/ptm-pg/secrets/$$v"
+              export "$$f=/run/ptm-pg/secrets/$$v"
+            else
+              [ -n "$${!v:-}" ] || { echo "postgres.yml: 1.º arranque do primário com $$v vazia; recusado" >&2; exit 64; }
+            fi
           done
+        else
+          # Já inicializado: o entrypoint oficial leria o POSTGRES_PASSWORD_FILE (root 0600) como postgres e falharia.
+          for v in $$ptm_pw; do unset "$${v}_FILE"; done
         fi
+        # Sem saída: recusa (64) se a rota por omissão sair pela interface da rede `replication` (infra/postgres/
+        # no-egress-guard.sh; o compose-prod-lint.sh exige esta chamada e testa o script).
+        bash /etc/postgresql/ptm-no-egress-guard.sh
         # CIDR IPv4 com octetos <= 255 e prefixo entre o mínimo dado e /32; nunca 0.0.0.0/x.
         cidr_ok() {
           local c=$$1 min=$$2 o
@@ -126,13 +162,19 @@ services:
       PTM_WORKER_PASSWORD: ${PTM_WORKER_PASSWORD:-}
       PTM_PG_DATA_SUBNET: ${PTM_PG_DATA_SUBNET:?}
       PTM_PG_REPLICATION_CIDR: ${PTM_PG_REPLICATION_CIDR:?}
+      PTM_PG_REPLICATION_IP: ${PTM_PG_REPLICATION_IP:?}
       BACKUP_SPOOL_DIR: /var/lib/ptm-backup-spool
     tmpfs:
       - /run/ptm-pg:mode=0755,size=1m
+      # Socket e pid do servidor (o entrypoint oficial acerta dono e modo).
+      - /var/run/postgresql:mode=03775,size=1m
+      # Temporários dos scripts de backup (wal-archive.sh: HOME do wal-g; o staging vai para a fila).
+      - /tmp:mode=1777,size=256m
     volumes:
       - pgdata:/var/lib/postgresql
       - ../postgres/conf/prod.conf:/etc/postgresql/prod.conf:ro
       - ../postgres/conf/pg_hba.prod.conf:/etc/postgresql/pg_hba.prod.conf:ro
+      - ../postgres/no-egress-guard.sh:/etc/postgresql/ptm-no-egress-guard.sh:ro
       - ${PTM_PG_TLS_DIR:?}:/etc/postgresql/tls:ro
       - ../postgres/init:/docker-entrypoint-initdb.d:ro
       # Backups (épico 05/11): scripts (archive_command em /opt/ptm-backup/wal-archive.sh), configuração do lado
@@ -161,6 +203,13 @@ services:
     image: ${PTM_BACKUP_SHIPPER_IMAGE:-ptmarket/backup-shipper:1}
     restart: unless-stopped
     init: true
+    pids_limit: 128
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     user: "10001:10001"
     group_add:
       - "999"

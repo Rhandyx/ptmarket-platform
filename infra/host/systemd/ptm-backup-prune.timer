@@ -1,0 +1,10 @@
+[Unit]
+Description=PT Market: retenção na Storage Box (temporizador)
+
+[Timer]
+OnCalendar=*-*-* 05:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

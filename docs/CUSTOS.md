@@ -7,7 +7,10 @@
 
 | Serviço | Para quê | Origem | Estimativa/mês | Estado |
 |---|---|---|---|---|
-| VPS (1, depois 2) | API, workers, Postgres, Redis | spec 08 | a preencher quando se escolher o fornecedor | por contratar |
+| **VPS LigaHosting** (UE, Debian + Docker), 1 | a stack inteira do `infra/docker-compose.prod.yml` (edge, web, api, worker, PgBouncer, Postgres, Redis); descartável (backups na Storage Box, imagens no registo, media no R2) | épico 05 cartões 14/16 (decisão do owner, 01/12/2026) | a confirmar no dia da contratação (registar plano, RAM/disco e preço) | por contratar |
+| **2.º VPS temporário** (mesmo fornecedor) | só durante um cutover: standby pelo túnel WireGuard, depois passa a ser o primário e o antigo é apagado | épico 05 cartões 14/17 | preço de 1 VPS × dias de sobreposição (horas a poucos dias por cutover) | quando houver cutover |
+| **Cloudflare R2** (bucket da media + domínio `cdn.ptmarket.pt`) | imagens WebP dos produtos, servidas pela CDN (a origem dá 404 a `/media/*`) | épico 05 cartões 06/16/18 | 0 € até 10 GB e 1 M de escritas/mês (depois ≈ 0,015 $/GB/mês; saída para a Internet grátis); confirmar no dia | conta Cloudflare |
+| **Registo de imagens** (ghcr.io privado) | imagens api/worker/web/migrate/postgres/backup-shipper por digest | épico 05 cartões 13/15 | 0 € dentro dos limites gratuitos do plano GitHub (armazenamento e transferência); apagar versões antigas | — |
 | **Hetzner Storage Box** BX11 (1 TB, UE, SFTP, subcontas, 10 snapshots automáticos) | backups da BD: dump diário + WAL contínuo (PITR), cifrados com a chave pública do owner; independente da Cloudflare e do B2 do WORM | épico 05 cartão 11 (decisão do owner, 01/12/2026) | 3,20 € sem IVA (preço de 05/12/2026 em hetzner.com) | por contratar antes de produção |
 | Cloudflare for SaaS | domínios das Câmaras | spec 12 | 0 € até 100 hostnames; depois 0,10 $ por hostname | conta Cloudflare |
 | **Backblaze B2 com Object Lock (GOVERNANCE)**, um só bucket da plataforma, com prefixo por tenant | caixa negra: raiz diária e eventos críticos (o pgaudit não vai) | spec 13, épico 02 cartões 09/09a (decisão do owner, 26/11/2026) | 0 € (cabe nos 10 GB gratuitos do B2 durante anos) | por contratar antes de produção |
@@ -33,3 +36,4 @@
 | Confirmar que a raiz diária chegou ao WORM e que o `verify-audit` passa | diário (automático, com alerta se falhar) | worker (cartão 09) |
 | Testar a reposição de um backup da BD | por trimestre | supervisor |
 | Renovação dos domínios próprios | anual | owner |
+| Rever os avisos do host (`ptm-host-check`: disco, pg_wal, backups, teto dos logs do Postgres) e apagar versões antigas de imagens do registo | mensal | supervisor |

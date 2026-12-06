@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Sobe o PostgreSQL de produção (infra/compose/postgres.yml: postgres + backup-shipper). ÚNICA forma suportada de o
-# subir (épico 05/11): antes do `up` corre infra/scripts/check-pg-networks.sh com a rede de replicação do ficheiro de
+# Sobe o PostgreSQL de produção (infra/compose/postgres.yml: postgres + backup-shipper) sozinho, sem o compose de
+# produção (épico 05/11): antes do `up` corre infra/scripts/check-pg-networks.sh com a rede de replicação do ficheiro de
 # ambiente e recusa se ela não for --internal (o Postgres teria saída para a Internet). O nome da rede vem do próprio
 # `docker compose ... config` (rede `replication`), com os mesmos ficheiros, variáveis da shell e opções do "$@", para
 # coincidir com o que sobe.
 #   infra/scripts/pg-up.sh <ficheiro-de-ambiente> [opções do docker compose antes do up, ex.: -p projeto]
 # A configuração resolvida (que tem passwords) nunca é impressa: só se extrai o nome da rede.
+# Épico 05/14: em produção a stack inteira sobe pelo infra/docker-compose.prod.yml; o entrypoint do Postgres recusa
+# arrancar (exit 64) se a rede de replicação lhe der rota por omissão, por isso um `docker compose up` direto já não
+# abre saída. Este wrapper continua a verificar antes de subir (falha mais cedo, com uma mensagem clara).
 set -euo pipefail
 export LC_ALL=C
 [ $# -ge 1 ] || { echo "uso: pg-up.sh <ficheiro-de-ambiente> [opções do docker compose]" >&2; exit 1; }

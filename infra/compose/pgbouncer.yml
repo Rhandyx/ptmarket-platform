@@ -12,6 +12,8 @@
 #   PTM_PGB_TLS_DIR — pasta com ca.crt (CA que assinou o Postgres e o PgBouncer), pgbouncer.crt e pgbouncer.key
 #     (montada só de leitura; legíveis pelo uid 998 do contentor).
 # Subir: docker compose --env-file <ficheiro> -f infra/compose/pgbouncer.yml up -d --wait
+# No compose de produção (infra/docker-compose.prod.yml) entra por `extends` (não `include`): lá a rede `data` é a do
+# Postgres do mesmo projeto (não externa) e o serviço ganha `depends_on: postgres` (service_healthy).
 name: ptmarket-pgbouncer
 
 services:
@@ -25,6 +27,11 @@ services:
     read_only: true
     pids_limit: 128
     mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     security_opt:
       - no-new-privileges:true
     cap_drop:
