@@ -587,3 +587,22 @@ pela rede), que **não tem rede de saída** e só escreve na fila local; `ship.s
   uma queda da Storage Box (archive dá 0, fila só cifrada, shipper repete; WAL contíguo e assinado) → PITR para antes
   da 3.ª → só 2; nada no destino legível sem a privada; prune com datas simuladas (âncora de 14 dias, 30 + 12, nada
   fora da pasta, recusa `/` e `..`).
+
+## Imagens Docker (épico 05, cartão 13)
+Quatro imagens `ptmarket/{api,worker,web,migrate}:<tag>`, sempre `linux/amd64`, contexto = raiz do repo, sem push (o push é do cartão 15).
+- Construir: `infra/scripts/build-images.sh <tag>` (ex. `local`; `IMAGES="api web"` para um subconjunto; `IMAGE_SOURCE=<url>` só no CI).
+  Labels OCI: `version` = tag, `revision` = `git rev-parse HEAD`, `created` = UTC; `source` só se o CI o passar.
+- Testar: `infra/scripts/tests/images-test.sh <tag>` → `OK: api worker web migrate` (não root, API sem variáveis falha com
+  `erro de arranque`, sem `.env`/chaves/credenciais nas camadas nem no histórico, web sem `src/`/`e2e/`, tamanhos).
+- `api` (distroless `cc`, `nonroot`): `ptmarket-api` (entrypoint), `ptmarket-admin`, `healthcheck` em `/usr/local/bin`; `HEALTHCHECK` exec
+  `healthcheck` (GET `/health/live`). Sem a feature `test-support`; sem o binário `openapi`.
+- `worker` (distroless `static`, `nonroot`): `worker` (entrypoint), `verify-audit`, `drain-check`; Go estático.
+- `web` (distroless `nodejs24`, `nonroot`): só o `output: standalone` + `.next/static` (+ `public/` se existir); `node server.js`,
+  `HOSTNAME=0.0.0.0`, `PORT=3000`. `INTERNAL_PROXY_TOKEN`, `API_INTERNAL_URL`, `CDN_PUBLIC_URL` só em runtime.
+- `migrate` (debian slim, utilizador `migrate` uid 10001, sem apt): `sqlx` 0.9.1, `/app/migrations`, `/app/bootstrap/*.sql`,
+  `/app/check-migration-compat.sh`. Entrypoint `sqlx`; por omissão `migrate run --source /app/migrations` (precisa de `DATABASE_URL` em runtime,
+  papel migrator). Não leva `psql`: o bootstrap (superuser) aplica-se de fora.
+- Mac arm64 sem Rosetta: o Rust e o sqlx-cli fazem cross-compile no builder nativo (gcc cruzado; rustc sob qemu rebenta com SIGSEGV); o Go
+  também. O Next também faz o build no builder nativo (sob qemu rebenta); o único addon nativo traçado (sharp) é trocado pelo da
+  plataforma alvo com `npm ci --os/--cpu/--libc` e qualquer outro addon nativo falha o build. Sem tolerância a SIGSEGV.
+  Num builder amd64 nativo nada disto se aplica. Bases fixadas por tag + `@sha256:`; ao subir uma, atualizar tag e digest juntos.
