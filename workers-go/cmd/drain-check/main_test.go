@@ -280,6 +280,9 @@ func TestDrainCheckCLI(t *testing.T) {
 		{"flush só com log://", []string{"REDIS_URL=" + deadRedis, "WORKER_DATABASE_URL=" + deadDB, "APP_ENV=test",
 			"ALERT_SINK=log://", "ALERT_DEV_LOG_ONLY=1", "PTM_DRAIN_ARGS=--flush-alerts"}, exitError, "Telegram e/ou Discord"},
 		{"argumento desconhecido", []string{"REDIS_URL=" + redisURL, "WORKER_DATABASE_URL=" + dbURL, "PTM_DRAIN_ARGS=--xpto"}, exitError, "xpto"},
+		{"ping com Redis parado", []string{"REDIS_URL=" + deadRedis, "WORKER_DATABASE_URL=" + dbURL, "PTM_DRAIN_ARGS=--ping"}, exitError, "sem resposta do Redis"},
+		{"ping com BD parada", []string{"REDIS_URL=" + redisURL, "WORKER_DATABASE_URL=" + deadDB, "PTM_DRAIN_ARGS=--ping"}, exitError, "BD inacessível"},
+		{"ping e flush juntos", []string{"REDIS_URL=" + redisURL, "WORKER_DATABASE_URL=" + dbURL, "PTM_DRAIN_ARGS=--ping --flush-alerts"}, exitError, "exclusivos"},
 	}
 	secrets := []string{"redissecret-xyz", "dbsecret-xyz", "127.0.0.1", ":" + port, redisURL, dbURL}
 	for _, c := range cases {
@@ -304,6 +307,16 @@ func TestDrainCheckCLI(t *testing.T) {
 			}
 		})
 	}
+	// --ping com Redis e BD de dev: 0 e NADA na saída (nem contagens).
+	t.Run("ping real", func(t *testing.T) {
+		cmd := exec.Command(os.Args[0], "-test.run=^$")
+		cmd.Env = []string{"PTM_DRAIN_MAIN=1", "REDIS_URL=" + redisURL, "WORKER_DATABASE_URL=" + dbURL, "PTM_DRAIN_ARGS=--ping"}
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Run(); err != nil || out.Len() != 0 {
+			t.Fatalf("esperada saída 0 e vazia: %v · %q", err, out.String())
+		}
+	})
 	// Chaves reais de dev (só leituras): nunca 1, e a linha não cita os URLs.
 	t.Run("chaves reais", func(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")

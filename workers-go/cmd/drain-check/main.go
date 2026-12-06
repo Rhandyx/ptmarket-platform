@@ -5,6 +5,8 @@
 // 1 = erro (Redis ou BD inacessíveis nunca dão 0).
 //
 // --flush-alerts: fecha já as janelas de agrupamento de alertas e envia os resumos (a única escrita).
+// --ping: healthcheck do contentor do worker (cartão 05/14): só PING ao Redis + SELECT 1 na BD, com as
+// credenciais do worker; nada no stdout; 0 = ambos respondem, 1 = não (sem contagens nem escritas).
 package main
 
 import (
@@ -108,7 +110,12 @@ func cli(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("drain-check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	flush := fs.Bool("flush-alerts", false, "fecha já as janelas de agrupamento de alertas e envia os resumos")
+	ping := fs.Bool("ping", false, "healthcheck: só PING ao Redis e SELECT 1 na BD (sem saída; 0/1)")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return exitError
+	}
+	if *ping && *flush {
+		_, _ = fmt.Fprintln(stderr, "drain-check: --ping e --flush-alerts são exclusivos")
 		return exitError
 	}
 	fail := func(msg string) int {
@@ -147,7 +154,24 @@ func cli(args []string, stdout, stderr io.Writer) int {
 		_ = db.Close(cctx)
 	}()
 	c := &checker{rdb: rdb, db: db, k: defaultKeys(), alert: alerter, log: log, stdout: stdout, stderr: stderr}
+	if *ping {
+		return c.ping(ctx)
+	}
 	return c.exec(*flush)
+}
+
+// ping: o healthcheck. Erros sem o texto original (podem citar anfitrião ou utilizador).
+func (c *checker) ping(ctx context.Context) int {
+	if err := c.rdb.Ping(ctx).Err(); err != nil {
+		_, _ = fmt.Fprintln(c.stderr, "drain-check: "+errRedis.Error())
+		return exitError
+	}
+	var one int
+	if err := c.db.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil || one != 1 {
+		_, _ = fmt.Fprintln(c.stderr, "drain-check: "+errDB.Error())
+		return exitError
+	}
+	return exitOK
 }
 
 // flushAlerter: os canais do worker (ALERT_*), sem o log:// (imprimiria o conteúdo dos resumos). Sem
