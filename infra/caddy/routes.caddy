@@ -1,7 +1,8 @@
 # Rotas comuns do edge (dev e produção). Cada site faz `import ptm_routes { … }`: o bloco passado
 # (pode ser vazio) entra em {block}, antes das rotas comuns (dev: a CDN local de /media/*).
 # A API decide o tenant pelo Host (nunca se reescreve) e só aceita CF-Connecting-IP de um peer em
-# TRUSTED_PROXY_CIDRS. CSP e HSTS das páginas são do Next: não se duplicam aqui.
+# TRUSTED_PROXY_CIDRS. CSP e HSTS das páginas são do Next: não se duplicam aqui. Os da API (/api/*)
+# são impostos aqui e repetidos pela própria API (`backend-rust/src/http/mod.rs`, `edge_layers`).
 (ptm_upstream) {
 	# O valor do cliente nunca passa: client_ip só usa CF-Connecting-IP quando o peer está em
 	# EDGE_TRUSTED_PROXIES; senão é o peer TCP.
@@ -16,7 +17,13 @@
 	request_header -X-Internal-Token
 	request_header -X-Forwarded-Host
 	request_header -X-Forwarded-For
-	header -Server
+	# Todas as respostas (API e Next), impostos por cima do upstream (`>`): anti-framing para
+	# browsers sem `frame-ancestors` e sem MIME sniffing.
+	header {
+		-Server
+		>X-Frame-Options DENY
+		>X-Content-Type-Options nosniff
+	}
 	encode zstd gzip
 
 	# `route` mantém a ordem escrita (sem ela o Caddy ordena os `handle` pelo matcher).
@@ -40,6 +47,16 @@
 		handle /api/* {
 			request_body {
 				max_size 1MB
+			}
+			# A API só serve JSON: CSP que não carrega nada, sem Referer, respostas só legíveis pela
+			# própria origem, HSTS igual ao das páginas. Sem cache, salvo se a API disser outra coisa
+			# (o catálogo público tem Cache-Control próprio).
+			header {
+				>Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+				>Referrer-Policy no-referrer
+				>Cross-Origin-Resource-Policy same-origin
+				>Strict-Transport-Security max-age=31536000
+				?Cache-Control no-store
 			}
 			reverse_proxy {$API_UPSTREAM} {
 				import ptm_upstream
@@ -65,6 +82,7 @@
 			Cache-Control no-store
 			Content-Security-Policy "default-src 'none'; style-src 'sha256-3KE5ukb84o03zOs3GB0pZlvbvJ4pc3OLWqlKMGs3Dgk='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
 			Referrer-Policy no-referrer
 			-Server
 		}

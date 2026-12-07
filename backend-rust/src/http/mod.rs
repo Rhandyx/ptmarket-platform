@@ -12,13 +12,20 @@ use std::time::Duration;
 use axum::{
     Extension, Router,
     body::Body,
-    http::{HeaderName, Request, StatusCode},
+    http::{
+        HeaderName, HeaderValue, Request, StatusCode,
+        header::{
+            CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+            X_FRAME_OPTIONS,
+        },
+    },
     routing::{any, delete, get, post},
 };
 use tower::ServiceBuilder;
 use tower_http::{
     limit::RequestBodyLimitLayer,
     request_id::{PropagateRequestIdLayer, RequestId, SetRequestIdLayer},
+    set_header::SetResponseHeaderLayer,
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
@@ -43,6 +50,10 @@ use crate::{
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A API só devolve JSON: nada se carrega, executa ou enquadra a partir de uma resposta dela.
+pub const API_CSP: &str =
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 /// Router sem proxies de confiança (`CF-Connecting-IP` nunca conta) e sem sessões.
 pub fn router(state: AppState) -> Router {
@@ -246,6 +257,11 @@ pub fn with_host_resolution(router: Router<AppState>, state: AppState) -> Router
 /// pedido para `ClientRequestId`; a `SetRequestIdLayer` gera SEMPRE um UUIDv7; o span `request`
 /// dos logs leva esse id; a resposta (também o 408 do timeout) leva-o no `x-request-id`; timeout;
 /// limite do corpo. A caixa negra usa o mesmo id como `request_id`.
+///
+/// Por fora de todas, os cabeçalhos de segurança de cada resposta (também 408/413/erros): impostos
+/// `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, CORP `same-origin` e a CSP
+/// [`API_CSP`]; `Cache-Control: no-store` só quando o handler não pôs outro (catálogo público). O
+/// edge (`infra/caddy/routes.caddy`) impõe os mesmos e o HSTS; aqui é a defesa em profundidade.
 pub fn with_edge_layers(router: Router) -> Router {
     edge_layers(router, REQUEST_TIMEOUT)
 }
@@ -261,6 +277,30 @@ fn edge_layers(router: Router, timeout: Duration) -> Router {
     // O span só leva o método e o id: nem corpo, nem cabeçalhos, nem caminho/query (podem trazer
     // tokens; a rota-modelo só se conhece depois do roteamento, na caixa negra).
     let layers = ServiceBuilder::new()
+        .layer(SetResponseHeaderLayer::overriding(
+            X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(API_CSP),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
         .layer(axum::middleware::from_fn(take_client_request_id))
         .layer(SetRequestIdLayer::new(rid.clone(), MakeRequestUuidV7))
         .layer(TraceLayer::new_for_http().make_span_with(request_span))
@@ -284,4 +324,57 @@ fn request_span(req: &Request<Body>) -> Span {
         method = %req.method(),
         request_id = %request_id,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{body::Body, http::Request, response::IntoResponse, routing::get};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    async fn security_headers(path: &str) -> TestResult<axum::http::HeaderMap> {
+        let app = with_edge_layers(Router::new().route("/plain", get(|| async { "ok" })).route(
+            "/cached",
+            get(|| async {
+                (
+                    [
+                        (CACHE_CONTROL, "public, max-age=60"),
+                        (X_FRAME_OPTIONS, "SAMEORIGIN"),
+                        (CONTENT_SECURITY_POLICY, "default-src *"),
+                    ],
+                    "ok",
+                )
+                    .into_response()
+            }),
+        ));
+        let req = Request::builder().uri(path).body(Body::empty())?;
+        Ok(app.oneshot(req).await?.headers().clone())
+    }
+
+    #[tokio::test]
+    async fn every_response_carries_the_security_headers() -> TestResult {
+        for path in ["/plain", "/cached", "/nao-existe"] {
+            let h = security_headers(path).await?;
+            assert_eq!(h[X_CONTENT_TYPE_OPTIONS], "nosniff", "{path}");
+            assert_eq!(h[X_FRAME_OPTIONS], "DENY", "{path}");
+            assert_eq!(h[REFERRER_POLICY], "no-referrer", "{path}");
+            assert_eq!(h["cross-origin-resource-policy"], "same-origin", "{path}");
+            assert_eq!(h[CONTENT_SECURITY_POLICY], API_CSP, "{path}");
+            assert_eq!(h.get_all(X_FRAME_OPTIONS).iter().count(), 1, "{path}");
+        }
+        // Sem Cache-Control do handler: no-store. Com ele (catálogo público): mantém-se.
+        assert_eq!(security_headers("/plain").await?[CACHE_CONTROL], "no-store");
+        assert_eq!(
+            security_headers("/nao-existe").await?[CACHE_CONTROL],
+            "no-store"
+        );
+        assert_eq!(
+            security_headers("/cached").await?[CACHE_CONTROL],
+            "public, max-age=60"
+        );
+        Ok(())
+    }
 }

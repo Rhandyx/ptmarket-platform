@@ -1055,8 +1055,14 @@ async fn anonymous_reads_leave_no_audit_event_nor_session(
             let r = w.get(host, uri).await?;
             assert_eq!(r.status, StatusCode::OK, "{host}{uri}");
             assert!(r.headers.get("set-cookie").is_none(), "{uri}: Set-Cookie");
-            let cache = r.headers.get("cache-control").is_some();
-            assert_eq!(cache, uri.ends_with("/categories"), "{uri}: Cache-Control");
+            // Só as categorias vão para cache; o resto leva o `no-store` por defeito das layers.
+            let cache = r.headers.get("cache-control").and_then(|v| v.to_str().ok());
+            let want = if uri.ends_with("/categories") {
+                "public, max-age=60"
+            } else {
+                "no-store"
+            };
+            assert_eq!(cache, Some(want), "{uri}: Cache-Control");
             if uri.ends_with("/categories") {
                 assert_eq!(
                     r.headers.get("vary").and_then(|v| v.to_str().ok()),

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prova do edge (épico 05, cartão 02): as rotas de infra/caddy com upstreams de eco descartáveis.
 # Rede, ecos, edge e cliente com nomes únicos; tudo é apagado no fim. Não toca no compose de dev.
-# Saída esperada: OK: host ip token health 5xx media
+# Saída esperada: OK: host headers ip token health 5xx media
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../.."   # infra/
@@ -48,6 +48,15 @@ cat > "$TMP/echo/Caddyfile" <<'EOF'
 	admin off
 }
 :8080 {
+	# Um upstream que tenta enfraquecer os cabeçalhos: o edge impõe os seus, salvo o Cache-Control.
+	@weak path /api/v1/cached /lojas-fracas
+	header @weak {
+		Cache-Control "public, max-age=60"
+		X-Frame-Options SAMEORIGIN
+		Content-Security-Policy "default-src *"
+		Referrer-Policy unsafe-url
+		X-Content-Type-Options none
+	}
 	respond `who={$WHO}
 host={hostport}
 cfip={header.CF-Connecting-IP}
@@ -97,6 +106,30 @@ body_has "$r" "who=web" || fail "host: / não foi para o Next"
 body_has "$r" "host=$HOST" || fail "host: o Next não recebeu Host=$HOST"
 [ -z "$(hdr "$r" Server)" ] || fail "host: a resposta traz cabeçalho Server"
 
+# headers: a API leva os cabeçalhos de segurança impostos pelo edge; o Next leva XFO e nosniff.
+API_CSP="default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+for p in /api/v1/catalog/stores /api/v1/cached; do
+  r=$(req "https://$HOST$p")
+  [ "$(hdr "$r" Content-Security-Policy)" = "$API_CSP" ] || fail "headers: $p sem a CSP da API"
+  [ "$(hdr "$r" X-Frame-Options)" = DENY ] || fail "headers: $p sem X-Frame-Options: DENY"
+  [ "$(hdr "$r" X-Content-Type-Options)" = nosniff ] || fail "headers: $p sem nosniff"
+  [ "$(hdr "$r" Referrer-Policy)" = no-referrer ] || fail "headers: $p sem Referrer-Policy: no-referrer"
+  [ "$(hdr "$r" Cross-Origin-Resource-Policy)" = same-origin ] || fail "headers: $p sem CORP same-origin"
+  [ "$(hdr "$r" Strict-Transport-Security)" = max-age=31536000 ] || fail "headers: $p sem HSTS"
+  [ "$(grep -ci '^x-frame-options:' <<<"$r")" = 1 ] || fail "headers: $p com X-Frame-Options repetido"
+  [ "$(grep -ci '^cache-control:' <<<"$r")" = 1 ] || fail "headers: $p com Cache-Control repetido ou ausente"
+done
+[ "$(hdr "$(req "https://$HOST/api/v1/catalog/stores")" Cache-Control)" = no-store ] || fail "headers: API sem no-store por defeito"
+[ "$(hdr "$(req "https://$HOST/api/v1/cached")" Cache-Control)" = "public, max-age=60" ] \
+  || fail "headers: o Cache-Control da API foi substituído"
+for p in /lojas /lojas-fracas; do
+  r=$(req "https://$HOST$p")
+  [ "$(hdr "$r" X-Frame-Options)" = DENY ] || fail "headers: $p sem X-Frame-Options: DENY"
+  [ "$(hdr "$r" X-Content-Type-Options)" = nosniff ] || fail "headers: $p sem nosniff"
+done
+r=$(req "https://$HOST/lojas-fracas")
+[ "$(hdr "$r" Content-Security-Policy)" = "default-src *" ] || fail "headers: o edge mexeu na CSP do Next"
+
 # ip: CF-Connecting-IP e X-Forwarded-For forjados não passam; chega o IP real do cliente.
 r=$(req -H "CF-Connecting-IP: 1.2.3.4" -H "X-Forwarded-For: 6.6.6.6" "https://$HOST/api/v1/x")
 body_has "$r" "cfip=$CLIENT_IP" || fail "ip: CF-Connecting-IP não foi substituído pelo IP real ($(grep '^cfip=' <<<"$r"))"
@@ -144,7 +177,8 @@ grep -q 'Estamos a atualizar a plataforma. Volte a tentar dentro de momentos.' <
 grep -q "style-src 'sha256-$style_hash'" <<<"$(hdr "$r" Content-Security-Policy)" || fail "5xx: CSP sem o hash do <style>"
 [ -z "$(hdr "$r" Server)" ] || fail "5xx: a página traz cabeçalho Server"
 [ "$(hdr "$r" Referrer-Policy)" = no-referrer ] || fail "5xx: falta Referrer-Policy: no-referrer"
+[ "$(hdr "$r" X-Frame-Options)" = DENY ] || fail "5xx: falta X-Frame-Options: DENY"
 r=$(req "https://$HOST/api/v1/x")
 body_has "$r" "who=api" || fail "5xx: a API deixou de responder com o Next parado"
 
-echo "OK: host ip token health 5xx media"
+echo "OK: host headers ip token health 5xx media"

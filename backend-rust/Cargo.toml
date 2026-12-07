@@ -29,7 +29,7 @@ deadpool-redis = "=0.23.1"
 secrecy = "=0.10.3"
 utoipa = "=6.0.0"
 tower = "=0.5.3"
-tower-http = { version = "=0.7.1", features = ["request-id", "trace", "timeout", "limit", "util"] }
+tower-http = { version = "=0.7.1", features = ["request-id", "trace", "timeout", "limit", "util", "set-header"] }
 tracing = "0.1"
 tracing-subscriber = { version = "=0.3.23", features = ["json", "env-filter"] }
 anyhow = "=1.0.105"
