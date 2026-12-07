@@ -27,6 +27,9 @@ const DEV_ACCOUNT_HASH_KEY: &str =
 /// Rótulo PÚBLICO de onde se deriva (sha256) a `TOTP_ENC_KEY` de development/test sem a variável.
 /// Em staging/production a variável é obrigatória (`check_strict`).
 const DEV_TOTP_ENC_KEY_LABEL: &str = "ptmarket:dev-only:TOTP_ENC_KEY:v1";
+/// Rótulo PÚBLICO de onde se deriva (sha256, em hex) a `PAYOUT_MAC_KEY` de development/test sem a
+/// variável. Em staging/production a variável é obrigatória (`check_strict`).
+const DEV_PAYOUT_MAC_KEY_LABEL: &str = "ptmarket:dev-only:PAYOUT_MAC_KEY:v1";
 
 /// Erro de configuração legível; nunca contém valores de segredos.
 #[derive(Debug, thiserror::Error)]
@@ -113,6 +116,12 @@ pub struct Config {
     /// segredos gravados antes de uma rotação da `TOTP_ENC_KEY` (e verificam códigos de recuperação
     /// antigos). Cada uma validada como a `TOTP_ENC_KEY`.
     pub totp_enc_keys_old: Vec<SecretString>,
+    /// `PAYOUT_MAC_KEY` (≥ 32 bytes em hex; ex.: `openssl rand -hex 32`): chave HMAC-SHA256 do destino
+    /// do pagamento das lojas (`payments::payout_mac`; achado M1). Mudá-la deixa TODAS as lojas não
+    /// pagáveis até o dono voltar a gravar o IBAN (kid desconhecido → `verify` recusa). Obrigatória
+    /// em staging/production; em development/test, ausente → chave fixa derivada de um rótulo
+    /// público (com aviso).
+    pub payout_mac_key: Option<SecretString>,
     /// `SHUTDOWN_GRACE_SECS` (1–120, omissão 25): tempo máximo a esperar pelos pedidos em curso no SIGTERM.
     pub shutdown_grace: std::time::Duration,
     /// `STORAGE_DRIVER` (`none` por omissão | `local` | `s3`): storage da media pública.
@@ -421,6 +430,21 @@ fn totp_enc_key(raw: Option<String>) -> Result<Option<SecretString>, ConfigError
 }
 
 const TOTP_ENC_KEYS_OLD: &str = "TOTP_ENC_KEYS_OLD";
+const PAYOUT_MAC_KEY: &str = "PAYOUT_MAC_KEY";
+
+fn payout_mac_key(raw: Option<String>) -> Result<Option<SecretString>, ConfigError> {
+    let Some(v) = raw.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let key = SecretString::from(v);
+    if crate::payments::payout_mac::decode_key_hex(key.expose_secret()).is_err() {
+        return Err(ConfigError::Invalid(
+            PAYOUT_MAC_KEY,
+            "esperados ≥ 32 bytes em hex, sem espaços (openssl rand -hex 32)",
+        ));
+    }
+    Ok(Some(key))
+}
 
 fn totp_enc_keys_old(raw: Option<String>) -> Result<Vec<SecretString>, ConfigError> {
     let Some(v) = raw.filter(|v| !v.trim().is_empty()) else {
@@ -503,6 +527,15 @@ fn dev_totp_enc_key() -> String {
         .encode(sha2::Sha256::digest(DEV_TOTP_ENC_KEY_LABEL.as_bytes()))
 }
 
+/// Chave de dev: hex(sha256(rótulo público)). Nunca usada em staging/production.
+fn dev_payout_mac_key() -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(DEV_PAYOUT_MAC_KEY_LABEL.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|k| std::env::var(k).ok())
@@ -550,6 +583,21 @@ impl Config {
         }
     }
 
+    /// `PAYOUT_MAC_KEY` (hex, ≥ 32 bytes). Em staging/production é garantida pelo arranque; em
+    /// development/test, ausente → chave fixa derivada de um rótulo público e um aviso no log.
+    pub fn payout_mac_key(&self) -> SecretString {
+        match &self.payout_mac_key {
+            Some(k) => k.clone(),
+            None => {
+                tracing::warn!(
+                    app_env = ?self.app_env,
+                    "PAYOUT_MAC_KEY ausente: a usar a chave fixa de desenvolvimento (nunca em produção)"
+                );
+                SecretString::from(dev_payout_mac_key())
+            }
+        }
+    }
+
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let app_env = AppEnv::parse(get("APP_ENV"))?;
         let pg = ["postgres://", "postgresql://"];
@@ -572,6 +620,7 @@ impl Config {
             account_hash_key: account_hash_key(get(ACCOUNT_HASH_KEY))?,
             totp_enc_key: totp_enc_key(get(TOTP_ENC_KEY))?,
             totp_enc_keys_old: totp_enc_keys_old(get(TOTP_ENC_KEYS_OLD))?,
+            payout_mac_key: payout_mac_key(get(PAYOUT_MAC_KEY))?,
             shutdown_grace: shutdown_grace(get(SHUTDOWN_GRACE_SECS))?,
             storage: storage_driver(&get, app_env)?,
             cdn_public_url: cdn_public_url(get(CDN_PUBLIC_URL))?,
@@ -619,6 +668,25 @@ impl Config {
                 TOTP_ENC_KEY,
                 "obrigatória em staging/production",
             ));
+        }
+        match &self.payout_mac_key {
+            None => {
+                return Err(ConfigError::Invalid(
+                    PAYOUT_MAC_KEY,
+                    "obrigatória em staging/production",
+                ));
+            }
+            // A chave de dev deriva de um rótulo público: quem a conhece assina destinos falsos.
+            Some(k)
+                if k.expose_secret()
+                    .eq_ignore_ascii_case(&dev_payout_mac_key()) =>
+            {
+                return Err(ConfigError::Invalid(
+                    PAYOUT_MAC_KEY,
+                    "a chave de desenvolvimento não é aceite em staging/production",
+                ));
+            }
+            Some(_) => {}
         }
         if self.cdn_public_url.is_none() {
             return Err(ConfigError::Invalid(
@@ -751,6 +819,38 @@ mod tests {
         let dbg = format!("{c:?}");
         assert!(!dbg.contains("segredo1") && !dbg.contains("segredo-interno"));
         assert!(!dbg.contains("chave-csrf"));
+    }
+
+    #[test]
+    fn payout_mac_key_validated_dev_fallback_and_hidden() {
+        // Dev/test sem a variável: chave fixa derivada do rótulo público (32 bytes em hex).
+        let c = Config::from_lookup(env(&OK));
+        assert!(c.as_ref().is_ok_and(|c| c.payout_mac_key.is_none()));
+        let dev = c.map(|c| c.payout_mac_key().expose_secret().to_owned());
+        assert!(
+            dev.as_ref()
+                .is_ok_and(|k| k.len() == 64 && *k == dev_payout_mac_key())
+        );
+        // Curta, não hex, ímpar ou com espaços → erro que nomeia a variável sem o valor.
+        for bad in [
+            "abcd",
+            &"zz".repeat(32),
+            &"a".repeat(65),
+            &format!(" {}", "ab".repeat(32)),
+        ] {
+            let mut v = OK.to_vec();
+            v.push(("PAYOUT_MAC_KEY", bad));
+            assert!(
+                err_of(&v).is_some_and(|s| s.contains("PAYOUT_MAC_KEY") && !s.contains(bad)),
+                "{bad}"
+            );
+        }
+        let good = "AB".repeat(32);
+        let mut v = OK.to_vec();
+        v.push(("PAYOUT_MAC_KEY", &good));
+        assert!(
+            Config::from_lookup(env(&v)).is_ok_and(|c| c.payout_mac_key().expose_secret() == good)
+        );
     }
 
     #[test]
@@ -955,7 +1055,7 @@ mod tests {
         }
     }
 
-    const PROD: [(&str, &str); 13] = [
+    const PROD: [(&str, &str); 14] = [
         ("APP_ENV", "production"),
         ("DATABASE_PRIMARY_URL", "postgres://u:segredo1@h/db"),
         ("DATABASE_REPLICA_URL", "postgres://u:segredo1@h/db"),
@@ -973,6 +1073,10 @@ mod tests {
         (
             "TOTP_ENC_KEY",
             "dG90cC1lbmMta2V5LXNlZ3JlZG8tMzItYnl0ZXMtb2s=",
+        ),
+        (
+            "PAYOUT_MAC_KEY",
+            "7061796f75742d6d61632d6b65792d7365677265646f2d33322d62797465732d6f6b",
         ),
         ("CDN_PUBLIC_URL", "https://cdn.ptmarket.pt"),
     ];
@@ -1027,6 +1131,7 @@ mod tests {
             "TURNSTILE_SECRET",
             "ACCOUNT_HASH_KEY",
             "TOTP_ENC_KEY",
+            "PAYOUT_MAC_KEY",
             "CDN_PUBLIC_URL",
         ] {
             let v: Vec<_> = PROD.iter().copied().filter(|(k, _)| *k != key).collect();
@@ -1036,6 +1141,30 @@ mod tests {
             v2.push((key, ""));
             assert!(err_of(&v2).is_some_and(|s| s.contains(key)), "{key} vazio");
         }
+    }
+
+    #[test]
+    fn strict_rejects_dev_payout_mac_key() {
+        let dev = dev_payout_mac_key();
+        for e in ["production", "staging"] {
+            for k in [dev.clone(), dev.to_ascii_uppercase()] {
+                let mut v = PROD.to_vec();
+                v[0] = ("APP_ENV", e);
+                v.retain(|(n, _)| *n != "PAYOUT_MAC_KEY");
+                v.push(("PAYOUT_MAC_KEY", k.as_str()));
+                let err = err_of(&v);
+                assert!(
+                    err.as_deref().is_some_and(|s| s.contains("PAYOUT_MAC_KEY")
+                        && s.contains("desenvolvimento")
+                        && !s.contains(&dev)),
+                    "{e}"
+                );
+            }
+        }
+        // Em development a mesma chave explícita é aceite.
+        let mut v = OK.to_vec();
+        v.push(("PAYOUT_MAC_KEY", dev.as_str()));
+        assert!(Config::from_lookup(env(&v)).is_ok());
     }
 
     #[test]

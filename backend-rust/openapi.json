@@ -1594,6 +1594,75 @@
         }
       }
     },
+    "/api/v1/stores/{store_id}/payout": {
+      "put": {
+        "tags": [
+          "payments"
+        ],
+        "summary": "O dono da loja grava o IBAN de recebimento. O estado completo (tenant, loja, versão, IBAN, split\neupago, conta Stripe) é assinado com a `PAYOUT_MAC_KEY`; sem MAC válido a loja não é pagável.",
+        "operationId": "set_payout",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "path",
+            "description": "Id da loja",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "description": "Token CSRF da sessão",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PayoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "IBAN gravado e assinado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayoutUpdated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corpo inválido ou com campos desconhecidos"
+          },
+          "401": {
+            "description": "Sem sessão de backoffice"
+          },
+          "403": {
+            "description": "Não é o dono da loja ou tem outro papel de staff (`rbac`), 2FA em falta ou com mais de 15 minutos (`mfa_required`), impersonação (`impersonation`), CSRF (`csrf`) ou porta da BD (`payout_gate`)"
+          },
+          "404": {
+            "description": "Loja sem papel do utilizador ou inexistente"
+          },
+          "422": {
+            "description": "IBAN inválido (campo `iban`) ou destino inválido (campo `payout`)"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
     "/api/v1/stores/{store_id}/sponsors/eligible": {
       "get": {
         "tags": [
@@ -2583,6 +2652,31 @@
           "valid": {
             "type": "boolean",
             "description": "`false` = registada com o `rp_id` de outro host (passkey antiga de um canal): não serve\npara entrar neste painel; pode ser apagada."
+          }
+        }
+      },
+      "PayoutRequest": {
+        "type": "object",
+        "description": "Corpo de `PUT /api/v1/stores/{store_id}/payout`: só o IBAN (com ou sem espaços).",
+        "required": [
+          "iban"
+        ],
+        "properties": {
+          "iban": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PayoutUpdated": {
+        "type": "object",
+        "description": "Resposta: só os 4 últimos caracteres do IBAN gravado.",
+        "required": [
+          "iban_last4"
+        ],
+        "properties": {
+          "iban_last4": {
+            "type": "string"
           }
         }
       },

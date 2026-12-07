@@ -528,8 +528,9 @@ SELECT pg_temp.expect_count(
                            'identity_admin_verification_secret(uuid)',
                            'identity_admin_verifications_list(text,timestamp with time zone,uuid,integer)',
                            'identity_customer_credentials(text)', 'identity_passkey_lookup(bytea)',
-                           'identity_session_lookup(bytea)', 'identity_user_credentials(text)']$q$,
-    1, 'ptmarket_identity não é dono de mais nenhuma função (allowlist exata de 9; 0041: app_is_platform_admin, booleano da porta do admin)');
+                           'identity_session_lookup(bytea)', 'identity_user_credentials(text)',
+                           'store_set_payout(uuid,text,text,text,bytea,text,bigint)']$q$,
+    1, 'ptmarket_identity não é dono de mais nenhuma função (allowlist exata de 10; 0041: app_is_platform_admin, booleano da porta do admin; 0042: store_set_payout, escreve só a própria loja do dono)');
 
 -- ---------------------------------------------------------------------------
 -- 5. Caixa negra: o UPDATE de password_hash / totp_secret_enc deixou evento com o ator, sem os valores.

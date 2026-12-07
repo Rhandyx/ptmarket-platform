@@ -172,7 +172,7 @@ services:
     stop_grace_period: 30s
     env_file:
       # DATABASE_PRIMARY_URL/DATABASE_REPLICA_URL (PgBouncer, sslmode=verify-full), REDIS_URL, INTERNAL_PROXY_TOKEN,
-      # CSRF_KEY, PLATFORM_ADMIN_HOST, TURNSTILE_SECRET, ACCOUNT_HASH_KEY, TOTP_ENC_KEY, S3_* (R2).
+      # CSRF_KEY, PLATFORM_ADMIN_HOST, TURNSTILE_SECRET, ACCOUNT_HASH_KEY, TOTP_ENC_KEY, PAYOUT_MAC_KEY, S3_* (R2).
       - path: ${PTM_ENV_DIR:-/etc/ptmarket}/api.env
         required: true
     environment:

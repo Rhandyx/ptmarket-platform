@@ -84,6 +84,7 @@
   - **Executores:** muitas vezes chegam ao limite de turnos; retomá-los com SendMessage ("continua sem reler").
 
 ## Para o owner / produção (sem pressa)
+- **Regra do worker de pagamentos (M1, 0042):** todo o pagamento/payout/split lê `payout_version`, `iban`, `eupago_split_key`, `stripe_account_id`, `payout_mac` e `payout_mac_kid` da loja e chama `payments::payout_mac::PayoutMacKey::verify` (mensagem canónica v1 com a versão); se falhar (MAC/kid NULL, kid desconhecido, MAC errado) recusa, não usa o destino **e levanta um alerta crítico** pelo caminho Telegram/Discord que já existe (`workers-go/internal/audit/alert.go`; só tenant/loja e o motivo, nunca o IBAN). `PAYOUT_MAC_KEY` obrigatória em staging/production e diferente da chave de dev (rodá-la deixa as lojas não pagáveis e o próximo save do dono põe split/Stripe a NULL: as integrações voltam a ligar). `store_set_payout` só aceita `payout_version` atual + 1 (anti-replay).
 - A view do portal mostra `legal_name`, NIF e contactos da loja (DSA art. 30.º, DL 7/2004 art. 10.º). Antes de aplicar a 0020 e a 0023 em produção, esvaziar o stream de auditoria. Confirmar que a chave B2 só tem Put/Get; testar o Telegram e o Discord reais.
 - Redis de produção: `appendonly yes` + `maxmemory-policy noeviction` (o agrupamento de alertas vive lá). IP do servidor Next em `TRUSTED_PROXY_CIDRS` e o Next a reenviar o IP real; sem isso o SSR conta como um só IP no travão de Hosts (30/min).
 

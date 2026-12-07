@@ -69,6 +69,8 @@ struct Inner {
     totp: Option<Totp>,
     /// Relying Parties WebAuthn por host (cartão 02/21). Por omissão só `https://` (estrito).
     passkeys: Passkeys,
+    /// `PAYOUT_MAC_KEY` do destino do pagamento das lojas (achado M1). Sem ela, 503.
+    payout_mac: Option<crate::payments::payout_mac::PayoutMacKey>,
 }
 
 impl Sessions {
@@ -108,6 +110,7 @@ impl Sessions {
                 login: None,
                 totp: None,
                 passkeys: Passkeys::new(AppEnv::Production),
+                payout_mac: None,
             }),
         }
     }
@@ -172,6 +175,20 @@ impl Sessions {
         Self {
             inner: Arc::new(inner),
         }
+    }
+
+    /// Chave do MAC do destino do pagamento (`PayoutMacKey::from_config` em produção). Sem esta
+    /// chamada `PUT /api/v1/stores/{store_id}/payout` responde 503 (falha fechado).
+    pub fn with_payout_mac(self, key: crate::payments::payout_mac::PayoutMacKey) -> Self {
+        let mut inner = Arc::unwrap_or_clone(self.inner);
+        inner.payout_mac = Some(key);
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    pub(crate) fn payout_mac(&self) -> Option<&crate::payments::payout_mac::PayoutMacKey> {
+        self.inner.payout_mac.as_ref()
     }
 
     pub(crate) fn passkeys(&self) -> &Passkeys {

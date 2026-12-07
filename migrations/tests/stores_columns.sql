@@ -93,14 +93,20 @@ SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM information_schema.columns c
        WHERE c.table_schema = 'public' AND c.table_name = 'stores'
          AND has_column_privilege('ptmarket_app', 'public.stores', c.column_name, 'INSERT')
-             <> (c.column_name NOT IN ('custom_commission_bps', 'kyc_verified'))$q$,
-    0, 'app: INSERT em todas as colunas menos custom_commission_bps e kyc_verified');
+             <> (c.column_name NOT IN ('custom_commission_bps', 'kyc_verified',
+                                      -- 0042: destino do dinheiro só por public.store_set_payout
+                                      'eupago_split_key', 'stripe_account_id', 'payout_mac', 'payout_mac_kid',
+                                      'payout_updated_at', 'payout_version'))$q$,
+    0, 'app: INSERT em todas as colunas menos custom_commission_bps, kyc_verified e as de pagamento (0042; iban fica)');
 SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM information_schema.columns c
        WHERE c.table_schema = 'public' AND c.table_name = 'stores'
          AND has_column_privilege('ptmarket_app', 'public.stores', c.column_name, 'UPDATE')
-             <> (c.column_name NOT IN ('id', 'tenant_id', 'custom_commission_bps', 'kyc_verified', 'created_at'))$q$,
-    0, 'app: UPDATE em todas menos id, tenant_id, custom_commission_bps, kyc_verified, created_at');
+             <> (c.column_name NOT IN ('id', 'tenant_id', 'custom_commission_bps', 'kyc_verified', 'created_at',
+                                      -- 0042: destino do dinheiro só por public.store_set_payout
+                                      'iban', 'eupago_split_key', 'stripe_account_id', 'payout_mac',
+                                      'payout_mac_kid', 'payout_updated_at', 'payout_version'))$q$,
+    0, 'app: UPDATE em todas menos id, tenant_id, custom_commission_bps, kyc_verified, created_at e as de pagamento');
 SELECT pg_temp.expect_count(
     $q$SELECT (has_table_privilege('ptmarket_app', 'public.stores', 'SELECT')
            AND has_table_privilege('ptmarket_app', 'public.stores', 'DELETE')

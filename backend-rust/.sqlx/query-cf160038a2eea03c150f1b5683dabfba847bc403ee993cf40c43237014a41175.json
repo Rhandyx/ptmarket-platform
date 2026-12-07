@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stores SET custom_commission_bps = 777, kyc_verified = true, eupago_split_key = $3,\n                stripe_account_id = $4\n         WHERE tenant_id = $1 AND slug = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Varchar",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cf160038a2eea03c150f1b5683dabfba847bc403ee993cf40c43237014a41175"
+}

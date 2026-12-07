@@ -609,6 +609,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stores/{store_id}/payout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * O dono da loja grava o IBAN de recebimento. O estado completo (tenant, loja, versão, IBAN, split
+         *     eupago, conta Stripe) é assinado com a `PAYOUT_MAC_KEY`; sem MAC válido a loja não é pagável.
+         */
+        put: operations["set_payout"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stores/{store_id}/sponsors/eligible": {
         parameters: {
             query?: never;
@@ -970,6 +990,14 @@ export interface components {
              *     para entrar neste painel; pode ser apagada.
              */
             valid: boolean;
+        };
+        /** @description Corpo de `PUT /api/v1/stores/{store_id}/payout`: só o IBAN (com ou sem espaços). */
+        PayoutRequest: {
+            iban: string;
+        };
+        /** @description Resposta: só os 4 últimos caracteres do IBAN gravado. */
+        PayoutUpdated: {
+            iban_last4: string;
         };
         /** @description Escalão para mostrar (só inteiros: cêntimos e bps). Cobre o volume mensal em `]from, to]`. */
         PlanTierView: {
@@ -3101,6 +3129,78 @@ export interface operations {
             };
             /** @description Última credencial de uma conta sem password */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_payout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Token CSRF da sessão */
+                "X-CSRF-Token": string;
+            };
+            path: {
+                /** @description Id da loja */
+                store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PayoutRequest"];
+            };
+        };
+        responses: {
+            /** @description IBAN gravado e assinado */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PayoutUpdated"];
+                };
+            };
+            /** @description Corpo inválido ou com campos desconhecidos */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sem sessão de backoffice */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Não é o dono da loja ou tem outro papel de staff (`rbac`), 2FA em falta ou com mais de 15 minutos (`mfa_required`), impersonação (`impersonation`), CSRF (`csrf`) ou porta da BD (`payout_gate`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Loja sem papel do utilizador ou inexistente */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description IBAN inválido (campo `iban`) ou destino inválido (campo `payout`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

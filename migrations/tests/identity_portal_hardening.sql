@@ -306,6 +306,10 @@ INSERT INTO sponsor_entities (id, kind, country_code, name, slug, channel_tenant
     ('00000000-0000-7000-8000-0000000021ea', 'association', 'PT', 'Associação H21', 'h21-assoc',
      '00000000-0000-7000-8000-0000000021a0');
 
+-- Desde a 0042 a app não escreve eupago_split_key/stripe_account_id (só public.store_set_payout). Este teste precisa
+-- deles preenchidos para provar que o portal não os vê: INSERT concedido só nesta transação (o migrator é o dono),
+-- retirado logo a seguir à semente.
+GRANT INSERT (eupago_split_key, stripe_account_id) ON stores TO ptmarket_app;
 SET ROLE ptmarket_app;
 -- Seed de várias lojas de seguida: ator admin (âmbito por loja da 0035); as leituras voltam a 'system'.
 SELECT pg_temp.as_actor('admin', ''), pg_temp.real_admin(true);
@@ -461,6 +465,7 @@ RESET app.portal_national;
 SELECT pg_temp.expect_count('SELECT count(*) FROM portal_stores', 0, 'portal P sem flag: portal_stores vazia');
 SELECT set_config('app.current_tenant_id', '00000000-0000-7000-8000-0000000021f9', true);
 RESET ROLE;
+REVOKE INSERT (eupago_split_key, stripe_account_id) ON stores FROM ptmarket_app; -- estado da 0042
 
 -- Catálogo.
 SELECT pg_temp.expect_count(

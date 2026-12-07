@@ -2,7 +2,7 @@
 
 use utoipa::OpenApi;
 
-use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
+use crate::{admin, catalog, http::health, identity, payments, sponsors, tenancy};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -45,6 +45,7 @@ use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
         sponsors::http::reject_sponsorship,
         sponsors::http::revoke_sponsorship,
         sponsors::http::my_sponsors,
+        payments::payout::set_payout,
         catalog::http::categories,
         catalog::http::products,
         catalog::http::product,

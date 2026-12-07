@@ -253,9 +253,10 @@ SELECT pg_temp.expect_count(
                            'identity_admin_verification_secret(uuid)',
                            'identity_admin_verifications_list(text,timestamp with time zone,uuid,integer)',
                            'identity_customer_credentials(text)', 'identity_passkey_lookup(bytea)',
-                           'identity_session_lookup(bytea)', 'identity_user_credentials(text)']$q$,
+                           'identity_session_lookup(bytea)', 'identity_user_credentials(text)',
+                           'store_set_payout(uuid,text,text,text,bytea,text,bigint)']$q$,
     1, 'ptmarket_identity é dono exatamente de {app_is_platform_admin (0041), identity_admin_read_events (0025), identity_customer_credentials, '
-       'identity_passkey_lookup, identity_session_lookup, identity_user_credentials}');
+       'identity_passkey_lookup, identity_session_lookup, identity_user_credentials, store_set_payout (0042)}');
 SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM pg_roles
        WHERE rolname = 'ptmarket_identity'

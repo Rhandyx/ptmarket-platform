@@ -19,7 +19,7 @@ use axum::{
             X_FRAME_OPTIONS,
         },
     },
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, post, put},
 };
 use tower::ServiceBuilder;
 use tower_http::{
@@ -43,7 +43,7 @@ use crate::{
         self, Sessions,
         http::{with_csrf, with_request_host, with_sessions},
     },
-    sponsors,
+    payments, sponsors,
     state::AppState,
     tenancy,
 };
@@ -184,6 +184,11 @@ pub fn api(
         .route(
             "/api/v1/stores/{store_id}/sponsors/eligible",
             get(sponsors::http::eligible_for_store),
+        )
+        // Destino do pagamento (achado M1): dono + 2FA há ≤ 15 min + CSRF; só por `store_set_payout`.
+        .route(
+            "/api/v1/stores/{store_id}/payout",
+            put(payments::payout::set_payout),
         )
         // Patrocínios da entidade (cartão 03/20): `sponsor_admin` + 2FA; a lista é leitura de
         // admin (síncrona na caixa negra, por isso neste grupo).

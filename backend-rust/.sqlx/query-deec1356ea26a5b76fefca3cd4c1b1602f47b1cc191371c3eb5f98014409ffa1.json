@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sessions SET mfa_verified_at = now() - make_interval(mins => $2)\n         WHERE subject_type = 'user' AND subject_id = $1 AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "deec1356ea26a5b76fefca3cd4c1b1602f47b1cc191371c3eb5f98014409ffa1"
+}

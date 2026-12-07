@@ -526,6 +526,7 @@ fn assert_no_leak(bodies: &[String]) {
         let low = b.to_lowercase();
         for bad in [
             "iban",
+            "payout",
             "email",
             "phone",
             "commission",

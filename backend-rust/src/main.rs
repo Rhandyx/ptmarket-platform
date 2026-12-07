@@ -49,7 +49,12 @@ async fn run() -> anyhow::Result<()> {
         // 2FA TOTP (cartão 02/20): TOTP_ENC_KEY obrigatória em staging/production (`Config`).
         .with_totp(Totp::from_config(&cfg)?)
         // Passkeys de staff (cartão 02/21): origem https://<Host>; http:// só em development/test.
-        .with_passkeys(Passkeys::from_config(&cfg));
+        .with_passkeys(Passkeys::from_config(&cfg))
+        // Destino do pagamento das lojas (achado M1): PAYOUT_MAC_KEY obrigatória em staging/production.
+        .with_payout_mac(
+            ptmarket_api::payments::payout_mac::PayoutMacKey::from_config(&cfg)
+                .map_err(|e| anyhow::anyhow!(e))?,
+        );
     // Sem TURNSTILE_SECRET o registo e o login de clientes respondem 503 (falha fechado; nunca sem captcha).
     // Em staging/production `Config` já recusa o arranque sem ela (cartão 02/24b).
     if cfg.turnstile_secret.is_some() {

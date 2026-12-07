@@ -304,6 +304,9 @@ SELECT pg_temp.expect_error(
     '42501', 'price_writer não chama audit_append_db (42501)');
 RESET ROLE;
 
+-- Desde a 0042 a app não escreve eupago_split_key (só public.store_set_payout). A máscara do INSERT abaixo precisa
+-- dele preenchido: INSERT concedido só nesta transação (o migrator é o dono), retirado depois da secção 5.
+GRANT INSERT (eupago_split_key) ON stores TO ptmarket_app;
 SET ROLE ptmarket_app;
 SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
@@ -406,6 +409,7 @@ ROLLBACK TO SAVEPOINT l1_sp;
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events WHERE changes->'after'->>'price_cents' = '999'$q$, 0, 'ROLLBACK não deixa evento');
 RESET ROLE;
+REVOKE INSERT (eupago_split_key) ON stores FROM ptmarket_app; -- estado da 0042
 
 -- Worker com ator 'system', sem contexto: o evento vai para o tenant da linha.
 SET ROLE ptmarket_worker;

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO stores (id, tenant_id, name, slug, legal_name, nif, iban, email,\n                             invoicing_credentials_enc, publish_to_national_portal)\n         VALUES ($1, $2, $3, $4, $5, '500000000', $6, 'loja@test.invalid', $7, $8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Varchar",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f11f4e257a4dd620a70647f881718e4cad526301dc641e0ca40997dab7eb0228"
+}

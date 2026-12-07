@@ -277,6 +277,9 @@ RESET ROLE;
 CREATE TEMP TABLE alert_base AS SELECT id FROM audit.audit_alerts;
 CREATE TEMP TABLE event_base AS SELECT id FROM audit.audit_events;
 GRANT SELECT ON alert_base, event_base TO ptmarket_audit_writer;
+-- Desde a 0042 a app não faz UPDATE de iban (só public.store_set_payout, ator 'db'). Este teste é sobre a medição de
+-- iban_change pela L1 com ator 'merchant': UPDATE (iban) concedido só nesta transação (ROLLBACK no fim).
+GRANT UPDATE (iban) ON stores TO ptmarket_app;
 SET ROLE ptmarket_app;
 SELECT set_config('app.current_tenant_id', '00000000-0000-7000-8000-0000000003ea', true);
 SELECT set_config('app.actor_type', 'merchant', true);

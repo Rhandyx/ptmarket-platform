@@ -444,15 +444,18 @@ SELECT pg_temp.expect_value(
     5, 'identity: SELECT (id, tenant_id, name, legal_name, nif) em stores');
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM information_schema.column_privileges
-       WHERE table_schema = 'public' AND table_name = 'stores' AND grantee = 'ptmarket_identity'$q$,
-    5, 'identity: mais nada em stores (nem iban)');
+       WHERE table_schema = 'public' AND table_name = 'stores' AND grantee = 'ptmarket_identity'
+         AND NOT (privilege_type = 'UPDATE'
+                  AND column_name IN ('iban', 'eupago_split_key', 'stripe_account_id', 'payout_mac',
+                                      'payout_mac_kid', 'payout_updated_at', 'payout_version'))
+         AND NOT (privilege_type = 'SELECT' AND column_name = 'payout_version')$q$,
+    5, 'identity: mais nada em stores (nem SELECT de iban); UPDATE das colunas de pagamento e SELECT de payout_version são da 0042');
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM unnest(ARRAY['store_verifications', 'stores']) AS t(tab),
                             unnest(ARRAY['INSERT', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) AS p(priv)
        WHERE has_table_privilege('ptmarket_identity', t.tab, p.priv)
-          OR (p.priv = 'INSERT' AND has_any_column_privilege('ptmarket_identity', t.tab, 'INSERT'))
-          OR (t.tab = 'stores' AND has_any_column_privilege('ptmarket_identity', t.tab, 'UPDATE'))$q$,
-    0, 'identity: sem INSERT/DELETE/TRUNCATE/REFERENCES/TRIGGER; sem UPDATE em stores');
+          OR (p.priv = 'INSERT' AND has_any_column_privilege('ptmarket_identity', t.tab, 'INSERT'))$q$,
+    0, 'identity: sem INSERT/DELETE/TRUNCATE/REFERENCES/TRIGGER (UPDATE em stores: só o da 0042)');
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM pg_policy p
        WHERE p.polroles = ARRAY['ptmarket_identity'::regrole::oid] AND p.polpermissive
@@ -464,8 +467,9 @@ SELECT pg_temp.expect_value(
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM pg_policy p
        WHERE p.polrelid IN ('public.stores'::regclass, 'public.store_verifications'::regclass)
-         AND 'ptmarket_identity'::regrole::oid = ANY (p.polroles)$q$,
-    3, 'policies: mais nenhuma para ptmarket_identity nestas tabelas');
+         AND 'ptmarket_identity'::regrole::oid = ANY (p.polroles)
+         AND NOT (p.polrelid = 'public.stores'::regclass AND p.polname = 'identity_payout')$q$,
+    3, 'policies: mais nenhuma para ptmarket_identity nestas tabelas (além da identity_payout da 0042)');
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM pg_namespace
        WHERE nspname = 'public' AND has_schema_privilege('ptmarket_identity', oid, 'CREATE')$q$,

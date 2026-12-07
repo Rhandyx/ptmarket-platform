@@ -69,11 +69,16 @@ use crate::{
 /// Colunas de `stores` que nunca são selecionadas em modo portal (nem qualquer `*_enc`/`*_key`)
 /// e que a view `portal_stores` não tem.
 /// Desde a 0039 também as de `products`/`product_variants` que as views do catálogo não têm.
-pub const PORTAL_FORBIDDEN_COLUMNS: [&str; 11] = [
+/// Desde a 0042 também o MAC do destino do pagamento (`payout_*`).
+pub const PORTAL_FORBIDDEN_COLUMNS: [&str; 15] = [
     "iban",
     "invoicing_credentials_enc",
     "eupago_split_key",
     "stripe_account_id",
+    "payout_mac",
+    "payout_mac_kid",
+    "payout_updated_at",
+    "payout_version",
     "custom_commission_bps",
     "kyc_verified",
     "stock_qty",
@@ -707,7 +712,16 @@ mod tests {
             .join("\n");
         for col in PORTAL_FORBIDDEN_COLUMNS {
             let quoted = format!("\"{col}\"");
-            let bare: Vec<&str> = sql.matches(col).collect();
+            // Só ocorrências da palavra inteira (`payout_mac` não conta dentro de `payout_mac_kid`).
+            let bare: Vec<usize> = sql
+                .match_indices(col)
+                .map(|(i, _)| i)
+                .filter(|i| {
+                    sql.get(i + col.len()..)
+                        .and_then(|r| r.chars().next())
+                        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                })
+                .collect();
             let in_const = sql.matches(quoted.as_str()).count();
             assert_eq!(bare.len(), in_const, "{col} aparece fora da lista");
         }

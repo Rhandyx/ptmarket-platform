@@ -62,11 +62,12 @@ const CB: &str = "canal-b.ptmarket.invalid";
 const CDN: &str = "https://cdn.ptmarket.invalid";
 
 /// Chaves que nunca podem aparecer (em qualquer nível) no JSON das rotas.
-const FORBIDDEN_KEYS: [&str; 10] = [
+const FORBIDDEN_KEYS: [&str; 11] = [
     "stock_qty",
     "sku",
     "compare_at",
     "iban",
+    "payout",
     "commission",
     "kyc",
     "tenant_id",

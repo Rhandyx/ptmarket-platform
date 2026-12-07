@@ -475,6 +475,7 @@ async fn channels_only_see_products_of_their_stores(
         SKU,
         "99999",
         "iban",
+        "payout",
         "sku",
         "stock_qty",
         "compare_at",
@@ -1066,6 +1067,7 @@ async fn store_profile_only_in_its_channel_with_exactly_the_public_keys(
     let text = json.to_string();
     for bad in [
         "iban",
+        "payout",
         "_enc",
         "commission",
         "kyc",

@@ -68,7 +68,7 @@ const READ_ONLY: &str = "25006";
 const UNDEFINED_COLUMN: &str = "42703";
 /// (coluna, SELECT em `stores` de outro tenant, SELECT na view). SQL estático: a view não tem a
 /// coluna, por isso não pode ser `query!` (falharia a compilar).
-const FORBIDDEN_PROBES: [(&str, &str, &str); 6] = [
+const FORBIDDEN_PROBES: [(&str, &str, &str); 10] = [
     (
         "iban",
         "SELECT iban::text FROM stores WHERE tenant_id = $1",
@@ -88,6 +88,26 @@ const FORBIDDEN_PROBES: [(&str, &str, &str); 6] = [
         "stripe_account_id",
         "SELECT stripe_account_id::text FROM stores WHERE tenant_id = $1",
         "SELECT stripe_account_id::text FROM portal_stores",
+    ),
+    (
+        "payout_mac",
+        "SELECT payout_mac::text FROM stores WHERE tenant_id = $1",
+        "SELECT payout_mac::text FROM portal_stores",
+    ),
+    (
+        "payout_mac_kid",
+        "SELECT payout_mac_kid::text FROM stores WHERE tenant_id = $1",
+        "SELECT payout_mac_kid::text FROM portal_stores",
+    ),
+    (
+        "payout_updated_at",
+        "SELECT payout_updated_at::text FROM stores WHERE tenant_id = $1",
+        "SELECT payout_updated_at::text FROM portal_stores",
+    ),
+    (
+        "payout_version",
+        "SELECT payout_version::text FROM stores WHERE tenant_id = $1",
+        "SELECT payout_version::text FROM portal_stores",
     ),
     (
         "custom_commission_bps",
@@ -197,9 +217,8 @@ async fn seed_store(
     let mut tx = begin_store_tx(app, &scope, &ctx).await?;
     sqlx::query!(
         "INSERT INTO stores (id, tenant_id, name, slug, legal_name, nif, iban, email,
-                             invoicing_credentials_enc, eupago_split_key, stripe_account_id,
-                             publish_to_national_portal)
-         VALUES ($1, $2, $3, $4, $5, '500000000', $6, 'loja@test.invalid', $7, $8, $9, $10)",
+                             invoicing_credentials_enc, publish_to_national_portal)
+         VALUES ($1, $2, $3, $4, $5, '500000000', $6, 'loja@test.invalid', $7, $8)",
         id,
         t.id,
         slug,
@@ -207,14 +226,13 @@ async fn seed_store(
         slug,
         IBAN,
         SECRET_ENC,
-        SPLIT_KEY,
-        STRIPE,
         publish
     )
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    // Trinco da 0029: a app não escreve estas colunas (nem na própria loja); o dono (migrator) sim.
+    // Trinco da 0029 (e da 0042 para o split/Stripe): a app não escreve estas colunas (nem na própria
+    // loja); o dono (migrator) sim.
     let mut tx = begin_store_tx(app, &scope, &ctx).await?;
     let denied = sqlx::query!("UPDATE stores SET custom_commission_bps = 1")
         .execute(&mut *tx)
@@ -227,9 +245,13 @@ async fn seed_store(
     );
     drop(tx);
     sqlx::query!(
-        "UPDATE stores SET custom_commission_bps = 777, kyc_verified = true WHERE tenant_id = $1 AND slug = $2",
+        "UPDATE stores SET custom_commission_bps = 777, kyc_verified = true, eupago_split_key = $3,
+                stripe_account_id = $4
+         WHERE tenant_id = $1 AND slug = $2",
         t.id,
-        slug
+        slug,
+        SPLIT_KEY,
+        STRIPE
     )
     .execute(owner)
     .await?;
@@ -550,10 +572,10 @@ async fn national_channel_reads_its_stores_without_opt_out_without_secrets_and_i
     }
 
     // Pela ligação de testes, em modo portal: as lojas de outro tenant não se leem em `stores`
-    // (0 linhas) e a view não tem nenhuma das 6 colunas (42703).
-    // As 6 colunas privadas de `stores` (a constante inclui também as de produtos, provadas em
+    // (0 linhas) e a view não tem nenhuma das 10 colunas (42703).
+    // As 10 colunas privadas de `stores` (a constante inclui também as de produtos, provadas em
     // `tests/portal_catalog.rs`); cada sonda tem de estar na constante (verificado no ciclo).
-    assert_eq!(FORBIDDEN_PROBES.len(), 6);
+    assert_eq!(FORBIDDEN_PROBES.len(), 10);
     for (col, in_stores, in_view) in FORBIDDEN_PROBES {
         assert!(PORTAL_FORBIDDEN_COLUMNS.contains(&col), "{col}");
         assert!(in_stores.contains(col) && in_view.contains(col), "{col}");
