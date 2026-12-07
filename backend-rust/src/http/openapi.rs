@@ -15,6 +15,7 @@ use crate::{admin, catalog, http::health, identity, sponsors, tenancy};
         identity::http::session_status,
         identity::http::logout,
         identity::customers::register,
+        identity::customers::register_form,
         identity::login::login,
         identity::customers::get_me,
         identity::customers::patch_me,

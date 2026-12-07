@@ -61,6 +61,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/register/form": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Abertura do formulário de registo: devolve o `form_token` com a hora do servidor assinada.
+         *     Sem estado e sem BD; nunca em cache.
+         */
+        get: operations["register_form"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/session": {
         parameters: {
             query?: never;
@@ -1084,16 +1104,21 @@ export interface components {
             credential: Record<string, never>;
             label: string;
         };
+        /** @description Resposta de `GET /api/v1/auth/register/form`. */
+        RegisterForm: {
+            /** @description Opaco; vai tal e qual no `form_token` do registo. */
+            form_token: string;
+        };
         /** @description Pedido de registo. Sem `Debug`: leva a password. */
         RegisterRequest: {
             consents: components["schemas"]["ConsentsInput"];
             /** @description Até 255 caracteres; gravado normalizado (trim, NFC, minúsculas). */
             email: string;
             /**
-             * Format: int64
-             * @description Instante em que o formulário foi aberto (ms desde 1970-01-01 UTC).
+             * @description Token de `GET /api/v1/auth/register/form`, pedido ao abrir o formulário (a hora é do
+             *     servidor; vale `MAX_FORM_AGE`).
              */
-            form_started_at: number;
+            form_token: string;
             /** @description 1 a 255 caracteres. */
             name: string;
             /**
@@ -1511,6 +1536,40 @@ export interface operations {
             };
             /** @description Dados inválidos, password vazada ou verificação anti-robô falhada */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Serviço temporariamente indisponível */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    register_form: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token do formulário (pedir de novo ao recarregar) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegisterForm"];
+                };
+            };
+            /** @description Host desconhecido ou tenant inativo */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

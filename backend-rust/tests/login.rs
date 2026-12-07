@@ -337,13 +337,6 @@ fn ip(s: &str) -> IpAddr {
     s.parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0)
-}
-
 async fn register(app: &Router, t: &Tenant, email: &str) -> TestResult {
     let body = json!({
         "email": email,
@@ -352,7 +345,9 @@ async fn register(app: &Router, t: &Tenant, email: &str) -> TestResult {
         "consents": {"terms_version": "2026-11", "privacy_version": "2026-11"},
         "turnstile_token": CAPTCHA_OK,
         "website": "",
-        "form_started_at": now_ms() - 5_000,
+        "form_token": Registration::new(Arc::new(FakeCaptcha), Arc::new(NoBreach), account_key())
+            .form_token_issued_at_for_tests(std::time::SystemTime::now() - Duration::from_secs(5))
+            .unwrap_or_default(),
     });
     let origin = format!("https://{}", t.domain);
     let r = send(

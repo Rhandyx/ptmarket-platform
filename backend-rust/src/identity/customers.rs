@@ -6,9 +6,13 @@
 //! - Sem enumeração de emails: o registo responde SEMPRE 202 `{"status":"ok"}`, exista ou não a
 //!   conta; o hash Argon2id é calculado nos dois casos. Email repetido (23505) → transação nova com
 //!   o evento de outbox `customer.duplicate_registration` (o épico notificações avisa o titular).
-//! - Ordem do registo: DTO → `email::normalize` → honeypot/tempo → captcha → `Password::parse` →
-//!   passwords vazadas → hash → INSERT. Honeypot, tempo ou captcha falhados → 422 genérico +
-//!   `Denied("bot")`.
+//! - Ordem do registo: DTO → `email::normalize` → travão (IP /64 e email; Redis em baixo → 503) →
+//!   honeypot/tempo → captcha → `Password::parse` → passwords vazadas → hash → INSERT. Honeypot,
+//!   tempo ou captcha falhados → 422 genérico + `Denied("bot")`.
+//! - Tempo de preenchimento: `GET /api/v1/auth/register/form` dá um `form_token` com a hora do
+//!   SERVIDOR assinada (HMAC, subchave do `ACCOUNT_HASH_KEY`); o cliente nunca diz quando abriu o
+//!   formulário. Token com menos de `MIN_FILL_TIME`, inválido ou no futuro → bot; mais velho do que
+//!   `MAX_FORM_AGE` → 422 no campo `form_token` (o formulário recarrega-se).
 //! - `/me`: a linha vem SEMPRE de `WHERE id = <ator>` (nunca de um id do pedido) e a RLS repete o
 //!   filtro. Leitura síncrona na caixa negra (dados pessoais).
 
@@ -23,11 +27,15 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use sqlx::Connection;
+use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     audit::{ActorType, AuditCtx, AuditEvent, Denied, Outcome, record},
@@ -41,7 +49,7 @@ use crate::{
         http::{CurrentSession, RequireCustomer, no_store},
         nif,
         password::{self, Password},
-        throttle::{AccountKey, account_hash},
+        throttle::{self, AccountKey, Keys, Limits, Snapshot, account_hash},
     },
     outbox::{self, NewEvent},
     state::AppState,
@@ -50,6 +58,28 @@ use crate::{
 
 /// Tempo mínimo de preenchimento do formulário; menos do que isto = bot.
 pub const MIN_FILL_TIME: Duration = Duration::from_secs(2);
+/// Vida do `form_token`: mais velho do que isto → 422 no campo (recarregar o formulário).
+pub const MAX_FORM_AGE: Duration = Duration::from_secs(2 * 60 * 60);
+/// `form_token` = `<ms>.<HMAC base64url>`: nunca mais de 64 caracteres.
+pub const MAX_FORM_TOKEN_CHARS: usize = 64;
+/// `info` do HKDF da subchave do `form_token` (nunca reutilizar noutro uso).
+const FORM_KEY_INFO: &[u8] = b"ptmarket/register-form-token/v1";
+/// Prefixo (depois do `ns` das sessões) das chaves Redis do travão do registo.
+const REGISTER_THROTTLE_NS: &str = "register:";
+/// Travão do registo: 20 pedidos por hora por IP (/64 em IPv6; folga para CGNAT dos operadores
+/// móveis) e 5 por hora por email. Só o volume conta: as falhas nunca se armam (nunca se chama
+/// `throttle::failed`), por isso o captcha/espera do login não se aplicam.
+pub const REGISTER_LIMITS: Limits = Limits {
+    fail_ttl: Duration::from_secs(15 * 60),
+    captcha_after: 3,
+    backoff_from: 5,
+    backoff_unit: Duration::from_secs(1),
+    backoff_cap: Duration::from_secs(900),
+    ip_max: 20,
+    ip_window: Duration::from_secs(60 * 60),
+    email_max: 5,
+    email_window: Duration::from_secs(60 * 60),
+};
 /// Tempo mínimo de resposta do registo, medido desde o início do processamento: a conta nova, o
 /// email repetido e as recusas (bot, validação, password vazada) demoram o mesmo visto de fora.
 pub const REGISTER_MIN_RESPONSE: Duration = Duration::from_secs(1);
@@ -77,6 +107,62 @@ pub struct Registration {
     min_response: Duration,
     /// `ACCOUNT_HASH_KEY`: identificador da conta no evento do email repetido.
     account: AccountKey,
+    /// Subchave (HKDF) do `form_token`. `None` = falha fechada (token recusado, emissão 503).
+    form_key: Option<FormKey>,
+    /// `REGISTER_LIMITS`; só os testes o mudam.
+    limits: Limits,
+}
+
+/// Subchave do `form_token`. `Debug` sem conteúdo; apagada da memória ao largar.
+#[derive(Clone)]
+struct FormKey(Zeroizing<[u8; 32]>);
+
+impl std::fmt::Debug for FormKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FormKey([REDACTED])")
+    }
+}
+
+impl FormKey {
+    fn mac(&self, issued_ms: i64) -> Option<[u8; 32]> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_ref()).ok()?;
+        mac.update(b"v1:");
+        mac.update(issued_ms.to_string().as_bytes());
+        Some(mac.finalize().into_bytes().into())
+    }
+
+    /// Token de um formulário aberto em `issued`.
+    fn token(&self, issued: SystemTime) -> Option<String> {
+        let ms = unix_ms(issued);
+        let mac = self.mac(ms)?;
+        Some(format!("{ms}.{}", URL_SAFE_NO_PAD.encode(mac)))
+    }
+
+    /// Idade do formulário (`now` − hora assinada). `None` = token inválido ou no futuro.
+    fn age(&self, token: &str, now: SystemTime) -> Option<Duration> {
+        if token.len() > MAX_FORM_TOKEN_CHARS {
+            return None;
+        }
+        let (ms, sig) = token.split_once('.')?;
+        if ms.is_empty() || ms.len() > 15 || !ms.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let issued_ms: i64 = ms.parse().ok()?;
+        let given = URL_SAFE_NO_PAD.decode(sig).ok()?;
+        let expected = self.mac(issued_ms)?;
+        if !bool::from(expected.as_slice().ct_eq(given.as_slice())) {
+            return None;
+        }
+        let elapsed = unix_ms(now).checked_sub(issued_ms)?;
+        Some(Duration::from_millis(u64::try_from(elapsed).ok()?))
+    }
+}
+
+/// ms desde 1970-01-01 UTC (0 antes disso; saturado no futuro distante).
+fn unix_ms(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 impl Registration {
@@ -85,12 +171,29 @@ impl Registration {
         breach: Arc<dyn BreachChecker>,
         account: AccountKey,
     ) -> Self {
+        let form_key = account.subkey(FORM_KEY_INFO).map(FormKey);
         Self {
             captcha,
             breach,
             min_response: REGISTER_MIN_RESPONSE,
             account,
+            form_key,
+            limits: REGISTER_LIMITS,
         }
+    }
+
+    /// Só para testes: `form_token` de um formulário aberto em `issued` (no passado, para não
+    /// esperar `MIN_FILL_TIME`). Não existe em `cargo build --release`.
+    #[cfg(feature = "test-support")]
+    pub fn form_token_issued_at_for_tests(&self, issued: SystemTime) -> Option<String> {
+        self.form_key.as_ref()?.token(issued)
+    }
+
+    /// Só para testes: outros limites do travão. Não existe em `cargo build --release`.
+    #[cfg(feature = "test-support")]
+    pub fn with_limits_for_tests(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Só para testes: outro tempo mínimo de resposta (testes rápidos). Não existe em
@@ -148,8 +251,16 @@ pub struct RegisterRequest {
     /// Honeypot: campo invisível; tem de vir vazio (ou ausente).
     #[serde(default)]
     pub website: String,
-    /// Instante em que o formulário foi aberto (ms desde 1970-01-01 UTC).
-    pub form_started_at: i64,
+    /// Token de `GET /api/v1/auth/register/form`, pedido ao abrir o formulário (a hora é do
+    /// servidor; vale `MAX_FORM_AGE`).
+    pub form_token: String,
+}
+
+/// Resposta de `GET /api/v1/auth/register/form`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RegisterForm {
+    /// Opaco; vai tal e qual no `form_token` do registo.
+    pub form_token: String,
 }
 
 /// Resposta do registo: sempre a mesma, exista ou não a conta.
@@ -289,15 +400,46 @@ fn validate_registration(req: &RegisterRequest) -> Result<ValidRegistration, App
     }
 }
 
-/// Honeypot preenchido ou formulário enviado há menos de `MIN_FILL_TIME` (ou no futuro).
-fn looks_like_bot(req: &RegisterRequest, now: SystemTime) -> bool {
-    let now_ms = now
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0);
-    let min_ms = i64::try_from(MIN_FILL_TIME.as_millis()).unwrap_or(i64::MAX);
-    let elapsed = now_ms.saturating_sub(req.form_started_at);
-    !req.website.is_empty() || elapsed < min_ms
+/// Resultado do honeypot e do tempo de preenchimento.
+#[derive(Debug, PartialEq, Eq)]
+enum FormCheck {
+    Ok,
+    /// Honeypot preenchido; `form_token` inválido, no futuro ou com menos de `MIN_FILL_TIME`.
+    Bot,
+    /// `form_token` válido mas mais velho do que `MAX_FORM_AGE`.
+    Expired,
+}
+
+/// Sem subchave (`None`) → `Bot` (falha fechada).
+fn check_form(req: &RegisterRequest, key: Option<&FormKey>, now: SystemTime) -> FormCheck {
+    if !req.website.is_empty() {
+        return FormCheck::Bot;
+    }
+    match key.and_then(|k| k.age(&req.form_token, now)) {
+        Some(age) if age > MAX_FORM_AGE => FormCheck::Expired,
+        Some(age) if age >= MIN_FILL_TIME => FormCheck::Ok,
+        _ => FormCheck::Bot,
+    }
+}
+
+/// Decisão do travão do registo: sem contadores (Redis em baixo) → 503 (falha fechada); acima do
+/// limite do IP ou do email → 429 + `Retry-After`. O email conta exista ou não a conta (não
+/// enumera).
+fn register_gate(snap: Option<Snapshot>, l: &Limits) -> Result<(), AppError> {
+    let Some(s) = snap else {
+        return Err(AppError::ServiceUnavailable);
+    };
+    if s.ip_attempts > l.ip_max {
+        return Err(AppError::TooManyRequests {
+            retry_after_s: s.ip_window_left_ms.div_ceil(1000).max(1),
+        });
+    }
+    if s.email_attempts > l.email_max {
+        return Err(AppError::TooManyRequests {
+            retry_after_s: l.email_window.as_secs().max(1),
+        });
+    }
+    Ok(())
 }
 
 /// 422 genérico (não diz o que falhou) + recusa `bot` na caixa negra.
@@ -602,9 +744,37 @@ pub async fn register(
     // Host efetivo do pedido (o do tenant, normalizado; `capture_host`): o captcha tem de ter sido
     // resolvido nele. Sem host → o captcha falha (falha fechado).
     let expected_host = host.and_then(|Extension(h)| h.host).unwrap_or_default();
-    let result = register_inner(&st, tenant.id(), &ctx, &reg, &req, &expected_host).await;
+    let result = register_inner(&st, tenant.id(), &ctx, &cur, &reg, &req, &expected_host).await;
     req.password.zeroize();
     result
+}
+
+/// Abertura do formulário de registo: devolve o `form_token` com a hora do servidor assinada.
+/// Sem estado e sem BD; nunca em cache.
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/register/form",
+    tag = "auth",
+    responses(
+        (status = 200, description = "Token do formulário (pedir de novo ao recarregar)", body = RegisterForm),
+        (status = 404, description = "Host desconhecido ou tenant inativo"),
+        (status = 503, description = "Serviço temporariamente indisponível")
+    )
+)]
+pub async fn register_form(
+    _tenant: ResolvedTenant,
+    cur: CurrentSession,
+) -> Result<Response, AppError> {
+    let token = cur
+        .sessions()
+        .registration()
+        .and_then(|reg| reg.form_key.as_ref())
+        .and_then(|k| k.token(SystemTime::now()));
+    let Some(form_token) = token else {
+        tracing::error!("form_token sem registo/subchave configurados; 503");
+        return Err(AppError::ServiceUnavailable);
+    };
+    Ok(no_store(Json(RegisterForm { form_token }).into_response()))
 }
 
 /// Tempo mínimo fixo de resposta (`Registration::min_response`) para TODOS os resultados do
@@ -613,12 +783,13 @@ async fn register_inner(
     st: &AppState,
     tenant: TenantId,
     ctx: &AuditCtx,
+    cur: &CurrentSession,
     reg: &Registration,
     req: &RegisterRequest,
     expected_host: &str,
 ) -> Result<Response, AppError> {
     let t0 = tokio::time::Instant::now();
-    let result = register_steps(st, tenant, ctx, reg, req, expected_host).await;
+    let result = register_steps(st, tenant, ctx, cur, reg, req, expected_host).await;
     tokio::time::sleep_until(t0 + reg.min_response).await;
     result
 }
@@ -627,13 +798,28 @@ async fn register_steps(
     st: &AppState,
     tenant: TenantId,
     ctx: &AuditCtx,
+    cur: &CurrentSession,
     reg: &Registration,
     req: &RegisterRequest,
     expected_host: &str,
 ) -> Result<Response, AppError> {
     let valid = validate_registration(req)?;
-    if looks_like_bot(req, SystemTime::now()) {
-        return Ok(bot());
+    // Travão antes do captcha (cada verificação é uma ida à Cloudflare); o middleware conta o 429.
+    let ns = format!("{}{REGISTER_THROTTLE_NS}", cur.sessions().ns());
+    let keys = Keys::new(&ns, &account_hash(&reg.account, &valid.email), ctx.ip());
+    register_gate(
+        throttle::begin(cur.sessions().redis(), &keys, &reg.limits).await,
+        &reg.limits,
+    )?;
+    match check_form(req, reg.form_key.as_ref(), SystemTime::now()) {
+        FormCheck::Ok => {}
+        FormCheck::Bot => return Ok(bot()),
+        FormCheck::Expired => {
+            return Err(AppError::Validation(vec![field(
+                "form_token",
+                "O formulário expirou. Recarregue a página e volte a tentar.",
+            )]));
+        }
     }
     if !reg
         .captcha
@@ -759,11 +945,17 @@ pub async fn patch_me(
 mod tests {
     use super::*;
 
-    fn req(website: &str, started_ms_ago: i64) -> RegisterRequest {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
-            .unwrap_or(0);
+    fn key(secret: &str) -> Option<FormKey> {
+        AccountKey::new(secret.to_owned().into())
+            .subkey(FORM_KEY_INFO)
+            .map(FormKey)
+    }
+
+    fn token(k: &FormKey, issued: SystemTime) -> String {
+        k.token(issued).unwrap_or_default()
+    }
+
+    fn req(website: &str, form_token: &str) -> RegisterRequest {
         RegisterRequest {
             email: " Ana@X.pt ".into(),
             password: "uma-password-longa".into(),
@@ -775,30 +967,86 @@ mod tests {
             },
             turnstile_token: "tok".into(),
             website: website.into(),
-            form_started_at: now - started_ms_ago,
+            form_token: form_token.into(),
         }
     }
 
     #[test]
-    fn honeypot_and_fill_time() {
+    fn honeypot_and_fill_time_come_from_the_server_token() {
+        let main = key("chave-de-conta-de-teste-com-mais-de-32-bytes");
+        let other = key("outra-chave-de-conta-com-mais-de-32-bytes!");
+        let (Some(main), Some(other)) = (main, other) else {
+            unreachable!("HKDF de 32 bytes nunca falha");
+        };
         let now = SystemTime::now();
-        assert!(!looks_like_bot(&req("", 5_000), now));
-        assert!(looks_like_bot(&req("http://spam", 5_000), now));
-        assert!(looks_like_bot(&req(" ", 5_000), now));
-        assert!(looks_like_bot(&req("", 500), now));
-        // No futuro também é bot.
-        assert!(looks_like_bot(&req("", -60_000), now));
+        let ago = |s: u64| now - Duration::from_secs(s);
+        let ok = token(&main, ago(5));
+        let k = Some(&main);
+        assert_eq!(check_form(&req("", &ok), k, now), FormCheck::Ok);
+        assert_eq!(check_form(&req("http://spam", &ok), k, now), FormCheck::Bot);
+        assert_eq!(check_form(&req(" ", &ok), k, now), FormCheck::Bot);
+        // Depressa demais, no futuro, velho demais.
+        let fast = token(&main, now - Duration::from_millis(500));
+        assert_eq!(check_form(&req("", &fast), k, now), FormCheck::Bot);
+        let future = token(&main, now + Duration::from_secs(60));
+        assert_eq!(check_form(&req("", &future), k, now), FormCheck::Bot);
+        let old = token(&main, ago(MAX_FORM_AGE.as_secs() + 1));
+        assert_eq!(check_form(&req("", &old), k, now), FormCheck::Expired);
+        // O cliente não escolhe a hora: outra chave, hora trocada, assinatura mexida, lixo.
+        let forged = token(&other, ago(5));
+        assert_eq!(check_form(&req("", &forged), k, now), FormCheck::Bot);
+        let (_, sig) = ok.split_once('.').unwrap_or_default();
+        let shifted = format!("{}.{sig}", unix_ms(ago(60)));
+        assert_eq!(check_form(&req("", &shifted), k, now), FormCheck::Bot);
+        let mut flipped = ok.clone();
+        flipped.pop();
+        flipped.push(if ok.ends_with('A') { 'B' } else { 'A' });
+        assert_eq!(check_form(&req("", &flipped), k, now), FormCheck::Bot);
+        for junk in ["", ".", "123", "abc.def", "-5.AAAA", &"9".repeat(80)] {
+            assert_eq!(check_form(&req("", junk), k, now), FormCheck::Bot, "{junk}");
+        }
+        // Sem subchave: falha fechada.
+        assert_eq!(check_form(&req("", &ok), None, now), FormCheck::Bot);
+        assert!(ok.len() <= MAX_FORM_TOKEN_CHARS);
+    }
+
+    #[test]
+    fn register_gate_fails_closed_and_limits_ip_and_email() {
+        let l = &REGISTER_LIMITS;
+        let snap = |ip: u64, email: u64| {
+            Some(Snapshot {
+                ip_attempts: ip,
+                ip_window_left_ms: 1_500,
+                email_attempts: email,
+                ..Snapshot::default()
+            })
+        };
+        assert!(matches!(
+            register_gate(None, l),
+            Err(AppError::ServiceUnavailable)
+        ));
+        assert!(register_gate(snap(l.ip_max, l.email_max), l).is_ok());
+        assert!(matches!(
+            register_gate(snap(l.ip_max + 1, 1), l),
+            Err(AppError::TooManyRequests { retry_after_s: 2 })
+        ));
+        assert!(matches!(
+            register_gate(snap(1, l.email_max + 1), l),
+            Err(AppError::TooManyRequests {
+                retry_after_s: 3600
+            })
+        ));
     }
 
     #[test]
     fn registration_is_trimmed_and_email_normalized() {
-        let v = validate_registration(&req("", 5_000));
+        let v = validate_registration(&req("", "t"));
         assert!(v.is_ok());
         if let Ok(v) = v {
             assert_eq!(v.email, "ana@x.pt");
             assert_eq!(v.name, "Ana");
         }
-        let mut r = req("", 5_000);
+        let mut r = req("", "t");
         r.consents.terms_version = " ".into();
         r.name = String::new();
         r.email = "sem-arroba".into();

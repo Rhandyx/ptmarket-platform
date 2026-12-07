@@ -23,8 +23,10 @@ use ptmarket_api::{
         AccountKey, BreachChecker, CaptchaVerifier, Password, Registration, Sessions, Subject,
         account_hash,
         csrf::X_CSRF_TOKEN,
+        customers::REGISTER_LIMITS,
         password,
         session::{self, COOKIE_TENANT},
+        throttle::Limits,
     },
     state::AppState,
     storage::NullStorage,
@@ -201,17 +203,18 @@ fn app_router(
     breached: bool,
     audit_db: Option<PgPool>,
 ) -> anyhow::Result<Router> {
-    app_router_with(app, ns, breached, audit_db, Duration::ZERO)
+    app_router_with(app, ns, breached, audit_db, Duration::ZERO, REGISTER_LIMITS)
 }
 
 /// Como `app_router`, com o tempo mínimo de resposta do registo (`Duration::ZERO` nos testes
-/// funcionais; o de produção é 1 s).
+/// funcionais; o de produção é 1 s) e os limites do travão do registo.
 fn app_router_with(
     app: &PgPool,
     ns: &str,
     breached: bool,
     audit_db: Option<PgPool>,
     min_response: Duration,
+    limits: Limits,
 ) -> anyhow::Result<Router> {
     let st = state(app)?;
     let registration = Registration::new(
@@ -219,7 +222,8 @@ fn app_router_with(
         Arc::new(StaticBreach(breached)),
         account_key(),
     )
-    .with_min_response_for_tests(min_response);
+    .with_min_response_for_tests(min_response)
+    .with_limits_for_tests(limits);
     let sessions = Sessions::for_tests(app.clone(), redis()?, CSRF_KEY.to_owned().into(), ns, None)
         .with_internal_token(Some(INTERNAL_TOKEN.to_owned().into()))
         .with_registration(registration);
@@ -326,11 +330,15 @@ async fn send(
     })
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(0))
-        .unwrap_or(0)
+/// `form_token` de um formulário aberto há `ago` (a mesma `ACCOUNT_KEY` do router de teste).
+fn form_token(ago: Duration) -> String {
+    Registration::new(
+        Arc::new(FakeCaptcha),
+        Arc::new(StaticBreach(false)),
+        account_key(),
+    )
+    .form_token_issued_at_for_tests(std::time::SystemTime::now() - ago)
+    .unwrap_or_default()
 }
 
 /// Corpo de registo válido (sem `marketing`: tem de ficar `false`).
@@ -342,7 +350,7 @@ fn register_body(email: &str, name: &str) -> Value {
         "consents": {"terms_version": "2026-11", "privacy_version": "2026-11"},
         "turnstile_token": CAPTCHA_OK,
         "website": "",
-        "form_started_at": now_ms() - 5_000,
+        "form_token": form_token(Duration::from_secs(5)),
     })
 }
 
@@ -665,7 +673,7 @@ async fn invalid_registrations_are_422_without_rows(
     let mut honeypot = ok.clone();
     honeypot["website"] = json!("https://spam.invalid");
     let mut fast = ok.clone();
-    fast["form_started_at"] = json!(now_ms() - 500);
+    fast["form_token"] = json!(form_token(Duration::from_millis(500)));
     let mut captcha = ok.clone();
     captcha["turnstile_token"] = json!("token-falso");
     let mut other_site = ok.clone();
@@ -721,7 +729,7 @@ async fn every_register_outcome_takes_the_minimum_time(
     let a = seed_tenant(&d.owner, "camara-a", "PT").await?;
     let ns = namespace();
     let min = Duration::from_millis(400);
-    let app = app_router_with(&d.app, &ns, false, None, min)?;
+    let app = app_router_with(&d.app, &ns, false, None, min, REGISTER_LIMITS)?;
     let ok = register_body("t@exemplo.pt", "T");
     let mut honeypot = ok.clone();
     honeypot["website"] = json!("x");
@@ -971,4 +979,138 @@ fn openapi_json_is_up_to_date() -> TestResult {
         assert!(committed.contains(path), "{path}");
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Anti-bot e travão do registo (M3/G2): hora do formulário assinada pelo servidor; 429 por email
+// ---------------------------------------------------------------------------------------------
+
+fn header_of<'a>(r: &'a Reply, name: &str) -> Option<&'a str> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_form_token_is_signed_by_the_server_and_needs_fill_time(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) -> TestResult {
+    let d = db(&opts, &conn).await?;
+    let a = seed_tenant(&d.owner, "camara-a", "PT").await?;
+    let ns = namespace();
+    let app = app_router(&d.app, &ns, false, None)?;
+
+    let r = send(
+        &app,
+        Method::GET,
+        "/api/v1/auth/register/form",
+        &[(header::HOST, a.domain.as_str())],
+        "",
+    )
+    .await?;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(header_of(&r, "cache-control"), Some("no-store"));
+    let token = r.json()["form_token"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!token.is_empty() && token.len() <= 64, "{token}");
+
+    // Logo a seguir: depressa demais → 422 genérico (bot), sem conta.
+    let mut body = register_body("rapido@exemplo.pt", "Rápido");
+    body["form_token"] = json!(token);
+    let r = register(&app, &a, &body).await?;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["error"]["fields"], json!([]));
+
+    // O cliente não escolhe a hora: o antigo `form_started_at` é recusado (campo desconhecido) e
+    // um token com a hora recuada mas a assinatura original é bot.
+    let mut legacy = register_body("legado@exemplo.pt", "Legado");
+    legacy["form_started_at"] = json!(0);
+    let r = register(&app, &a, &legacy).await?;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let (ms, sig) = token.split_once('.').unwrap_or_default();
+    let back: i64 = ms.parse::<i64>()? - 60_000;
+    let mut forged = register_body("forjado@exemplo.pt", "Forjado");
+    forged["form_token"] = json!(format!("{back}.{sig}"));
+    let r = register(&app, &a, &forged).await?;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["error"]["fields"], json!([]));
+
+    // Expirado → 422 no campo `form_token` (o formulário recarrega-se).
+    let mut old = register_body("velho@exemplo.pt", "Velho");
+    old["form_token"] = json!(form_token(Duration::from_secs(3 * 60 * 60)));
+    let r = register(&app, &a, &old).await?;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["error"]["fields"][0]["field"], "form_token");
+
+    // O mesmo token do servidor, depois do tempo mínimo, regista.
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+    body["email"] = json!("paciente@exemplo.pt");
+    let r = register(&app, &a, &body).await?;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert!(credentials(&d.app, "paciente@exemplo.pt").await?.is_some());
+    assert!(credentials(&d.app, "rapido@exemplo.pt").await?.is_none());
+    assert!(credentials(&d.app, "forjado@exemplo.pt").await?.is_none());
+    cleanup(&ns).await
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_is_rate_limited_per_email_without_enumeration(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) -> TestResult {
+    let d = db(&opts, &conn).await?;
+    let a = seed_tenant(&d.owner, "camara-a", "PT").await?;
+    let ns = namespace();
+    let app = app_router(&d.app, &ns, false, None)?;
+
+    // 5 por hora por email (a 1.ª cria, as outras são repetidas: todas 202 iguais).
+    for i in 0..5 {
+        let r = register(&app, &a, &register_body("muitas@exemplo.pt", "Muitas")).await?;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{i}: {}", r.body);
+    }
+    // A 6.ª (outra grafia do mesmo email normalizado) → 429 com Retry-After, sem tocar na BD.
+    let before = customer_count(&d).await?;
+    let r = register(&app, &a, &register_body(" Muitas@Exemplo.PT ", "Muitas")).await?;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert!(header_of(&r, "retry-after").is_some());
+    assert_eq!(customer_count(&d).await?, before);
+    // Cada email tem o seu contador (o 429 vem do volume, nunca de a conta existir).
+    for i in 0..5 {
+        let r = register(&app, &a, &register_body("outra@exemplo.pt", "Outra")).await?;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{i}: {}", r.body);
+    }
+    let r = register(&app, &a, &register_body("outra@exemplo.pt", "Outra")).await?;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    cleanup(&ns).await
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn register_is_rate_limited_per_ip(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) -> TestResult {
+    let d = db(&opts, &conn).await?;
+    let a = seed_tenant(&d.owner, "camara-a", "PT").await?;
+    let ns = namespace();
+    // Mesmos limites de produção, salvo o do IP (3, para o teste ser curto).
+    let limits = Limits {
+        ip_max: 3,
+        ..REGISTER_LIMITS
+    };
+    let app = app_router_with(&d.app, &ns, false, None, Duration::ZERO, limits)?;
+    for i in 0..3 {
+        let r = register(&app, &a, &register_body(&format!("ip{i}@exemplo.pt"), "Ip")).await?;
+        assert_eq!(r.status, StatusCode::ACCEPTED, "{i}: {}", r.body);
+    }
+    // Do mesmo IP, um email novo já não passa: 429 + Retry-After, sem conta.
+    let r = register(&app, &a, &register_body("ip3@exemplo.pt", "Ip")).await?;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    let retry: u64 = header_of(&r, "retry-after").unwrap_or_default().parse()?;
+    assert!((1..=3600).contains(&retry), "{retry}");
+    assert!(credentials(&d.app, "ip3@exemplo.pt").await?.is_none());
+    cleanup(&ns).await
 }

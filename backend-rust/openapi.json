@@ -128,6 +128,33 @@
         }
       }
     },
+    "/api/v1/auth/register/form": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Abertura do formulário de registo: devolve o `form_token` com a hora do servidor assinada.\nSem estado e sem BD; nunca em cache.",
+        "operationId": "register_form",
+        "responses": {
+          "200": {
+            "description": "Token do formulário (pedir de novo ao recarregar)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterForm"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Host desconhecido ou tenant inativo"
+          },
+          "503": {
+            "description": "Serviço temporariamente indisponível"
+          }
+        }
+      }
+    },
     "/api/v1/auth/session": {
       "get": {
         "tags": [
@@ -2958,6 +2985,19 @@
         },
         "additionalProperties": false
       },
+      "RegisterForm": {
+        "type": "object",
+        "description": "Resposta de `GET /api/v1/auth/register/form`.",
+        "required": [
+          "form_token"
+        ],
+        "properties": {
+          "form_token": {
+            "type": "string",
+            "description": "Opaco; vai tal e qual no `form_token` do registo."
+          }
+        }
+      },
       "RegisterRequest": {
         "type": "object",
         "description": "Pedido de registo. Sem `Debug`: leva a password.",
@@ -2967,7 +3007,7 @@
           "name",
           "consents",
           "turnstile_token",
-          "form_started_at"
+          "form_token"
         ],
         "properties": {
           "consents": {
@@ -2977,10 +3017,9 @@
             "type": "string",
             "description": "Até 255 caracteres; gravado normalizado (trim, NFC, minúsculas)."
           },
-          "form_started_at": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Instante em que o formulário foi aberto (ms desde 1970-01-01 UTC)."
+          "form_token": {
+            "type": "string",
+            "description": "Token de `GET /api/v1/auth/register/form`, pedido ao abrir o formulário (a hora é do\nservidor; vale `MAX_FORM_AGE`)."
           },
           "name": {
             "type": "string",

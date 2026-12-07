@@ -21,9 +21,11 @@
 use std::{net::IpAddr, time::Duration};
 
 use deadpool_redis::redis;
+use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::{error::AppError, http::client_ip::ip_bucket};
 
@@ -148,6 +150,17 @@ impl std::fmt::Debug for AccountKey {
 impl AccountKey {
     pub fn new(key: SecretString) -> Self {
         Self(key)
+    }
+
+    /// Subchave independente para outro uso (HKDF-SHA256 com a chave como IKM, `info` = uso).
+    /// Nenhum `account_hash` (HMAC com a chave principal) a produz nem a revela. `None` só se o
+    /// HKDF falhar (inalcançável para 32 bytes).
+    pub(crate) fn subkey(&self, info: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+        let mut okm = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, self.0.expose_secret().as_bytes())
+            .expand(info, okm.as_mut())
+            .ok()?;
+        Some(okm)
     }
 }
 

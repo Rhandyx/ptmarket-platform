@@ -881,14 +881,17 @@ async fn admins_sponsor_super_admin_inactive_and_customer(
         (header::CONTENT_TYPE, "application/json"),
         (header::ORIGIN, origin.as_str()),
     ];
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    let form_token = Registration::new(
+        Arc::new(FakeCaptcha),
+        Arc::new(NoBreach),
+        AccountKey::new(ACCOUNT_KEY.to_owned().into()),
+    )
+    .form_token_issued_at_for_tests(std::time::SystemTime::now() - Duration::from_secs(5))
+    .unwrap_or_default();
     let reg = json!({
         "email": "cliente@x.pt", "password": PW, "name": "Cliente",
         "consents": {"terms_version": "2026-11", "privacy_version": "2026-11"},
-        "turnstile_token": CAPTCHA_OK, "website": "", "form_started_at": now_ms - 5_000,
+        "turnstile_token": CAPTCHA_OK, "website": "", "form_token": form_token,
     });
     let r = send(
         &app,
