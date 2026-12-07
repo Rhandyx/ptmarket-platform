@@ -67,6 +67,13 @@ describe("cabeçalhos de segurança em /", () => {
     expect(a).toBeTruthy();
     expect(a).not.toBe(b);
   });
+
+  it("define Vary: Host em /robots.txt, /sitemap.xml e /sitemap/0.xml", () => {
+    for (const path of ["/robots.txt", "/sitemap.xml", "/sitemap/0.xml"]) {
+      const res = get(`https://lojaportugal.pt${path}`);
+      expect(res.headers.get("vary")).toBe("Host");
+    }
+  });
 });
 
 describe("CSP img-src com CDN_PUBLIC_URL (cartão 19)", () => {

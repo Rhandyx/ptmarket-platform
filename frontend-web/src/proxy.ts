@@ -78,6 +78,9 @@ export function proxy(request: NextRequest): NextResponse {
     response.headers.set("Cache-Control", "private, no-cache, no-store, max-age=0, must-revalidate");
     response.headers.set("Pragma", "no-cache");
   }
+  if (path === "/robots.txt" || path === "/sitemap.xml" || path.startsWith("/sitemap/")) {
+    response.headers.set("Vary", "Host");
+  }
   return response;
 }
 
