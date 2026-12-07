@@ -1,6 +1,8 @@
 import "server-only";
 import createClient from "openapi-fetch";
-import { errorMiddleware, type paths } from "./index";
+import { createTimeoutMiddleware, errorMiddleware, type paths } from "./index";
+
+export const SERVER_API_TIMEOUT_MS = 9_000;
 
 type HeaderSource = { get(name: string): string | null };
 
@@ -9,6 +11,8 @@ export type ServerApiOptions = {
   fetch?: typeof fetch;
   baseUrl?: string;
   internalToken?: string;
+  /** Só para testes; por omissão 9000 ms (a API corta aos 10 s). */
+  timeoutMs?: number;
 };
 
 const MAX_IP_LEN = 45;
@@ -98,6 +102,9 @@ export function createServerApi(incoming: HeaderSource, opts: ServerApiOptions =
     cache: "no-store",
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
   });
-  client.use(errorMiddleware);
+  client.use(
+    createTimeoutMiddleware(opts.timeoutMs ?? SERVER_API_TIMEOUT_MS),
+    errorMiddleware,
+  );
   return client;
 }

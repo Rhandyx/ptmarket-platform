@@ -11,6 +11,7 @@ export type ApiErrorCode =
   | "forbidden"
   | "validation"
   | "conflict"
+  | "timeout"
   | "internal";
 
 const CODES: readonly ApiErrorCode[] = [
@@ -19,6 +20,7 @@ const CODES: readonly ApiErrorCode[] = [
   "forbidden",
   "validation",
   "conflict",
+  "timeout",
   "internal",
 ];
 
@@ -27,18 +29,29 @@ const BY_STATUS: Record<number, ApiErrorCode> = {
   401: "unauthorized",
   403: "forbidden",
   404: "not_found",
+  408: "timeout",
   409: "conflict",
   422: "validation",
+  504: "timeout",
 };
 
-/** Erro tipado da API. `message` de erros `internal` nunca vem da API (texto genérico). */
+export const MSG_INTERNAL_ERROR = "Erro interno. Tente novamente mais tarde.";
+export const MSG_TIMEOUT_ERROR = "O pedido demorou demasiado tempo. Tente novamente.";
+
+/** Erro tipado da API. `message` de erros `internal` e `timeout` nunca vem da API (texto genérico). */
 export class ApiError extends Error {
   readonly code: ApiErrorCode;
   readonly status: number;
   readonly fields?: Record<string, unknown>;
 
   constructor(code: ApiErrorCode, status: number, message: string, fields?: Record<string, unknown>) {
-    super(code === "internal" ? "Erro interno. Tente novamente mais tarde." : message);
+    const safeMessage =
+      code === "internal"
+        ? MSG_INTERNAL_ERROR
+        : code === "timeout"
+          ? MSG_TIMEOUT_ERROR
+          : message;
+    super(safeMessage);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
@@ -46,8 +59,36 @@ export class ApiError extends Error {
   }
 }
 
-/** Middleware: respostas não-2xx viram ApiError (corpo nunca é registado em consola). */
+function isTimeoutOrAbortError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+/** Cria middleware que aplica `AbortSignal.timeout(timeoutMs)` combinado com qualquer `signal` existente. */
+export function createTimeoutMiddleware(timeoutMs: number): Middleware {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new RangeError("timeoutMs deve ser um número finito positivo");
+  }
+  return {
+    onRequest({ request }) {
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = request.signal
+        ? AbortSignal.any([request.signal, timeoutSignal])
+        : timeoutSignal;
+      return new Request(request, { signal });
+    },
+  };
+}
+
+/** Middleware: respostas não-2xx e timeouts/aborts viram ApiError (corpo nunca é registado em consola). */
 export const errorMiddleware: Middleware = {
+  onError({ error }) {
+    if (isTimeoutOrAbortError(error)) {
+      return new ApiError("timeout", 408, MSG_TIMEOUT_ERROR);
+    }
+    return undefined;
+  },
   async onResponse({ response }) {
     if (response.ok) return undefined;
     let body: unknown;

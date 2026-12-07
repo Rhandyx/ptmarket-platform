@@ -3,11 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
-import { createBrowserApi } from "./client";
-import { ApiError, type TenantInfo } from "./index";
+import { BROWSER_API_TIMEOUT_MS, createBrowserApi } from "./client";
+import { ApiError, MSG_TIMEOUT_ERROR, type TenantInfo } from "./index";
 
 vi.mock("server-only", () => ({}));
-const { createServerApi } = await import("./server");
+const { createServerApi, SERVER_API_TIMEOUT_MS } = await import("./server");
 
 const TENANT = {
   slug: "loja",
@@ -148,6 +148,94 @@ describe("createServerApi", () => {
     expect((err500 as ApiError).message).not.toContain(secretToken);
     expect((err500 as ApiError).message).not.toContain(clientIp);
   });
+
+  it("aplica AbortSignal.timeout(9000) em cada pedido", async () => {
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const f = mockFetch();
+      const api = createServerApi(incoming, { fetch: f, baseUrl: "http://api:8080", internalToken: "tok" });
+      await api.GET("/api/v1/tenant");
+      await api.GET("/api/v1/tenant");
+      expect(SERVER_API_TIMEOUT_MS).toBe(9000);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenNthCalledWith(1, 9000);
+      expect(spy).toHaveBeenNthCalledWith(2, 9000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("timeout dispara e vira ApiError amigável sem vazar stack nem token", async () => {
+    const secretToken = "segredo-interno-timeout";
+    const clientIp = "203.0.113.99";
+    const slowFetch = vi.fn<typeof fetch>(
+      (input) =>
+        new Promise<Response>((_resolve, reject) => {
+          const req = input as Request;
+          if (req.signal.aborted) {
+            reject(req.signal.reason);
+            return;
+          }
+          req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true });
+        }),
+    );
+    const api = createServerApi(
+      new Headers({ host: "loja.pt", "cf-connecting-ip": clientIp }),
+      {
+        fetch: slowFetch,
+        baseUrl: "http://api:8080",
+        internalToken: secretToken,
+        timeoutMs: 25,
+      },
+    );
+    const err = await api.GET("/api/v1/tenant").catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({
+      code: "timeout",
+      status: 408,
+      message: MSG_TIMEOUT_ERROR,
+    });
+    expect((err as ApiError).message).not.toContain(secretToken);
+    expect((err as ApiError).message).not.toContain(clientIp);
+    expect((err as ApiError).message).not.toContain("TimeoutError");
+    expect((err as ApiError).message).not.toContain("at ");
+  });
+
+  it("signal externo continua a funcionar (abort ativo e já abortado)", async () => {
+    const seenSignals: AbortSignal[] = [];
+    const abortableFetch = vi.fn<typeof fetch>(
+      (input) =>
+        new Promise<Response>((_resolve, reject) => {
+          const req = input as Request;
+          seenSignals.push(req.signal);
+          if (req.signal.aborted) {
+            reject(req.signal.reason);
+            return;
+          }
+          req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true });
+        }),
+    );
+    const api = createServerApi(incoming, {
+      fetch: abortableFetch,
+      baseUrl: "http://api:8080",
+      internalToken: "tok",
+    });
+
+    const ac = new AbortController();
+    const pending = api.GET("/api/v1/tenant", { signal: ac.signal });
+    setTimeout(() => ac.abort(), 10);
+    const err = await pending.catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: "timeout", status: 408, message: MSG_TIMEOUT_ERROR });
+    expect(seenSignals[0]?.aborted).toBe(true);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const err2 = await api.GET("/api/v1/tenant", { signal: preAborted.signal }).catch((x: unknown) => x);
+    expect(err2).toBeInstanceOf(ApiError);
+    expect(err2).toMatchObject({ code: "timeout", status: 408, message: MSG_TIMEOUT_ERROR });
+    expect(seenSignals[1]?.aborted).toBe(true);
+  });
 });
 
 describe("createBrowserApi", () => {
@@ -164,8 +252,12 @@ describe("createBrowserApi", () => {
     const f2 = mockFetch();
     const api2 = createBrowserApi({ fetch: f2, baseUrl: "http://localhost", csrfToken: "csrf1" });
     // Rota de mutação ainda não existe no contrato: chamada não tipada só para o teste.
-    await (api2 as unknown as { POST(p: string): Promise<unknown> }).POST("/api/v1/x");
-    expect(sent(f2).headers.get("x-csrf-token")).toBe("csrf1");
+    await (api2 as unknown as { POST(p: string, init?: unknown): Promise<unknown> }).POST("/api/v1/x", {
+      body: { ok: true },
+    });
+    const p = sent(f2);
+    expect(p.headers.get("x-csrf-token")).toBe("csrf1");
+    expect(await p.text()).toBe(JSON.stringify({ ok: true }));
   });
   it("404 vira ApiError not_found; internal esconde a mensagem", async () => {
     const api = createBrowserApi({
@@ -180,6 +272,85 @@ describe("createBrowserApi", () => {
     const e = await api2.GET("/api/v1/tenant").catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ApiError);
     expect((e as ApiError).message).not.toContain("SQL");
+  });
+
+  it("aplica AbortSignal.timeout(15000) em cada pedido", async () => {
+    const spy = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const f = mockFetch();
+      const api = createBrowserApi({ fetch: f, baseUrl: "http://localhost" });
+      await api.GET("/api/v1/tenant");
+      await api.GET("/api/v1/tenant");
+      expect(BROWSER_API_TIMEOUT_MS).toBe(15000);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenNthCalledWith(1, 15000);
+      expect(spy).toHaveBeenNthCalledWith(2, 15000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("timeout dispara e AbortError vira ApiError amigável", async () => {
+    const slowFetch = vi.fn<typeof fetch>(
+      (input) =>
+        new Promise<Response>((_resolve, reject) => {
+          const req = input as Request;
+          if (req.signal.aborted) {
+            reject(req.signal.reason);
+            return;
+          }
+          req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true });
+        }),
+    );
+    const api = createBrowserApi({
+      fetch: slowFetch,
+      baseUrl: "http://localhost",
+      timeoutMs: 25,
+    });
+    const err = await api.GET("/api/v1/tenant").catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({
+      code: "timeout",
+      status: 408,
+      message: MSG_TIMEOUT_ERROR,
+    });
+
+    const abortFetch = vi.fn<typeof fetch>(async () => {
+      throw new DOMException("aborted", "AbortError");
+    });
+    const apiAbort = createBrowserApi({ fetch: abortFetch, baseUrl: "http://localhost" });
+    const errAbort = await apiAbort.GET("/api/v1/tenant").catch((x: unknown) => x);
+    expect(errAbort).toBeInstanceOf(ApiError);
+    expect(errAbort).toMatchObject({
+      code: "timeout",
+      status: 408,
+      message: MSG_TIMEOUT_ERROR,
+    });
+  });
+
+  it("signal externo continua a funcionar no browser", async () => {
+    const seenSignals: AbortSignal[] = [];
+    const abortableFetch = vi.fn<typeof fetch>(
+      (input) =>
+        new Promise<Response>((_resolve, reject) => {
+          const req = input as Request;
+          seenSignals.push(req.signal);
+          if (req.signal.aborted) {
+            reject(req.signal.reason);
+            return;
+          }
+          req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true });
+        }),
+    );
+    const api = createBrowserApi({ fetch: abortableFetch, baseUrl: "http://localhost" });
+
+    const ac = new AbortController();
+    const pending = api.GET("/api/v1/tenant", { signal: ac.signal });
+    setTimeout(() => ac.abort(), 10);
+    const err = await pending.catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: "timeout", status: 408, message: MSG_TIMEOUT_ERROR });
+    expect(seenSignals[0]?.aborted).toBe(true);
   });
 });
 

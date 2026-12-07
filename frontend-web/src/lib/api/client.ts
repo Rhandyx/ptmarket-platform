@@ -1,5 +1,7 @@
 import createClient, { type Middleware } from "openapi-fetch";
-import { errorMiddleware, type paths } from "./index";
+import { createTimeoutMiddleware, errorMiddleware, type paths } from "./index";
+
+export const BROWSER_API_TIMEOUT_MS = 15_000;
 
 export type BrowserApiOptions = {
   /** Token CSRF (de GET /api/v1/auth/session quando existir no contrato). */
@@ -7,6 +9,8 @@ export type BrowserApiOptions = {
   /** Só para testes. */
   fetch?: typeof fetch;
   baseUrl?: string;
+  /** Só para testes; por omissão 15000 ms. */
+  timeoutMs?: number;
 };
 
 /** Cliente do browser: mesmo domínio, cookies same-origin, X-CSRF-Token só em mutações. */
@@ -24,6 +28,10 @@ export function createBrowserApi(opts: BrowserApiOptions = {}) {
       return request;
     },
   };
-  client.use(csrf, errorMiddleware);
+  client.use(
+    csrf,
+    createTimeoutMiddleware(opts.timeoutMs ?? BROWSER_API_TIMEOUT_MS),
+    errorMiddleware,
+  );
   return client;
 }
