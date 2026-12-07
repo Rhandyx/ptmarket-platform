@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TenantInfo } from "../api";
 
 vi.mock("server-only", () => ({}));
@@ -6,7 +6,10 @@ const {
   buildRobotsConfig,
   buildSitemapChunkDocument,
   buildSitemapDocument,
+  resetSitemapCacheForTests,
 } = await import("./sitemap");
+
+beforeEach(() => resetSitemapCacheForTests());
 const { isAdminHost, parseCanonicalOrigin, resolveVerifiedTenant } = await import("./tenant-origin");
 
 const TENANT_A: TenantInfo = {
@@ -371,5 +374,37 @@ describe("sitemap multi-tenant", () => {
     expect(await buildSitemapChunkDocument(new Headers({ host: "lojaportugal.pt" }), "../0.xml", opts)).toEqual({
       status: 404,
     });
+  });
+});
+
+describe("sitemap anti-DoS (cache por origem e orçamento de tempo)", () => {
+  it("pedidos simultâneos e repetidos partilham uma só recolha; chunks não repercorrem o catálogo", async () => {
+    const { fetchMock, seenRequests } = makeMultiTenantFetch();
+    const opts = { ...API_OPTS, fetch: fetchMock };
+    const host = () => new Headers({ host: "lojaportugal.pt" });
+    const docs = await Promise.all(Array.from({ length: 10 }, () => buildSitemapDocument(host(), opts)));
+    await buildSitemapDocument(host(), opts);
+    await buildSitemapChunkDocument(host(), "0.xml", opts);
+    for (const d of docs) expect(d.xml).toBe(docs[0]!.xml);
+    const catalogCalls = seenRequests.filter((r) => r.path.startsWith("/api/v1/catalog/"));
+    // 1 categorias + 2 páginas de lojas + 2 páginas de produtos, uma única vez.
+    expect(catalogCalls).toHaveLength(5);
+    // Outro tenant tem a sua própria entrada (sem mistura).
+    const docB = await buildSitemapDocument(new Headers({ host: "braga-local.pt" }), opts);
+    expect(docB.xml).toContain("https://braga-local.pt/loja/loja-braga");
+    expect(docB.xml).not.toContain("lojaportugal.pt");
+  });
+
+  it("orçamento de tempo esgotado para de paginar e devolve o recolhido", async () => {
+    const { fetchMock, seenRequests } = makeMultiTenantFetch();
+    const doc = await buildSitemapDocument(new Headers({ host: "lojaportugal.pt" }), {
+      ...API_OPTS,
+      fetch: fetchMock,
+      budgetMs: 0,
+    });
+    expect(doc.verified).toBe(true);
+    expect(seenRequests.some((r) => r.path.startsWith("/api/v1/catalog/stores"))).toBe(false);
+    expect(seenRequests.some((r) => r.path.startsWith("/api/v1/catalog/products"))).toBe(false);
+    expect(doc.xml).toContain("<loc>https://lojaportugal.pt/</loc>");
   });
 });

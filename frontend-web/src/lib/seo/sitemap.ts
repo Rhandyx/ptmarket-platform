@@ -13,11 +13,19 @@ export const MAX_URLS_PER_SITEMAP = 50_000;
 export const SITEMAP_PAGE_LIMIT = 48;
 export const DEFAULT_MAX_PAGES_PER_COLLECTION = 2_000;
 export const DEFAULT_MAX_TOTAL_URLS = 200_000;
+/** Tempo total máximo de uma recolha (anti-DoS): depois disto devolve o que já tem. */
+export const DEFAULT_COLLECT_BUDGET_MS = 20_000;
+/** Igual ao `s-maxage` das respostas verificadas. */
+export const SITEMAP_CACHE_TTL_MS = 3_600_000;
+/** Teto de memória da cache (soma de URLs de todas as origens em cache). */
+export const SITEMAP_CACHE_MAX_URLS = 500_000;
 
 export type SitemapCollectOptions = {
   pageSize?: number;
   maxPagesPerCollection?: number;
   maxTotalUrls?: number;
+  /** Só para testes; por omissão 20000 ms. */
+  budgetMs?: number;
 };
 
 export type SitemapOptions = ResolveTenantOptions &
@@ -95,6 +103,8 @@ export async function collectTenantSitemapUrls(
   const pageSize = Math.min(SITEMAP_PAGE_LIMIT, Math.max(1, opts.pageSize ?? SITEMAP_PAGE_LIMIT));
   const maxPages = Math.max(1, opts.maxPagesPerCollection ?? DEFAULT_MAX_PAGES_PER_COLLECTION);
   const maxTotal = Math.max(1, opts.maxTotalUrls ?? DEFAULT_MAX_TOTAL_URLS);
+  const deadline = Date.now() + Math.max(0, opts.budgetMs ?? DEFAULT_COLLECT_BUDGET_MS);
+  const inBudget = () => Date.now() < deadline;
 
   const urls = new Set<string>();
   const addPath = (path: string): boolean => {
@@ -122,7 +132,7 @@ export async function collectTenantSitemapUrls(
   try {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
-    for (let page = 0; page < maxPages && urls.size < maxTotal; page++) {
+    for (let page = 0; page < maxPages && urls.size < maxTotal && inBudget(); page++) {
       const { data } = await api.GET("/api/v1/catalog/stores", {
         params: {
           query: {
@@ -149,7 +159,7 @@ export async function collectTenantSitemapUrls(
   try {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
-    for (let page = 0; page < maxPages && urls.size < maxTotal; page++) {
+    for (let page = 0; page < maxPages && urls.size < maxTotal && inBudget(); page++) {
       const { data } = await api.GET("/api/v1/catalog/products", {
         params: {
           query: {
@@ -175,6 +185,68 @@ export async function collectTenantSitemapUrls(
   return [...urls];
 }
 
+type CacheEntry = { expires: number; size: number; promise: Promise<string[]> };
+const urlCache = new Map<string, CacheEntry>();
+let cachedUrls = 0;
+
+function dropEntry(key: string): void {
+  const entry = urlCache.get(key);
+  if (!entry) return;
+  urlCache.delete(key);
+  cachedUrls -= entry.size;
+}
+
+/** Só para testes. */
+export function resetSitemapCacheForTests(): void {
+  urlCache.clear();
+  cachedUrls = 0;
+}
+
+/**
+ * Lista de URLs de uma origem verificada, com cache em memória (TTL = `s-maxage`) e
+ * single-flight: pedidos simultâneos ou repetidos (incl. `?x=…` para furar a CDN) partilham
+ * uma só recolha, em vez de cada um percorrer o catálogo inteiro na API (anti-DoS).
+ */
+function getTenantSitemapUrls(
+  api: ServerApi,
+  origin: string,
+  opts: SitemapCollectOptions,
+): Promise<string[]> {
+  const key = [
+    origin,
+    opts.pageSize ?? "",
+    opts.maxPagesPerCollection ?? "",
+    opts.maxTotalUrls ?? "",
+    opts.budgetMs ?? "",
+  ].join("|");
+  const now = Date.now();
+  const hit = urlCache.get(key);
+  if (hit && hit.expires > now) return hit.promise;
+  if (hit) dropEntry(key);
+
+  const entry: CacheEntry = { expires: now + SITEMAP_CACHE_TTL_MS, size: 0, promise: Promise.resolve([]) };
+  entry.promise = collectTenantSitemapUrls(api, origin, opts).then(
+    (urls) => {
+      if (urlCache.get(key) === entry) {
+        entry.size = urls.length;
+        cachedUrls += urls.length;
+        // Mais antigas primeiro (ordem de inserção do Map), nunca a acabada de pôr.
+        for (const k of urlCache.keys()) {
+          if (cachedUrls <= SITEMAP_CACHE_MAX_URLS || k === key) break;
+          dropEntry(k);
+        }
+      }
+      return urls;
+    },
+    (err: unknown) => {
+      if (urlCache.get(key) === entry) dropEntry(key);
+      throw err;
+    },
+  );
+  urlCache.set(key, entry);
+  return entry.promise;
+}
+
 export async function buildSitemapDocument(
   incoming: HeaderSource,
   opts: SitemapOptions = {},
@@ -185,7 +257,7 @@ export async function buildSitemapDocument(
   }
 
   const maxPerSitemap = Math.max(1, opts.maxUrlsPerSitemap ?? MAX_URLS_PER_SITEMAP);
-  const urls = await collectTenantSitemapUrls(verified.api, verified.origin, opts);
+  const urls = await getTenantSitemapUrls(verified.api, verified.origin, opts);
 
   if (urls.length <= maxPerSitemap) {
     return { kind: "urlset", xml: renderUrlsetXml(urls), verified: true };
@@ -222,10 +294,8 @@ export async function buildSitemapChunkDocument(
     return { status: 404 };
   }
 
-  const urls = await collectTenantSitemapUrls(verified.api, verified.origin, {
-    ...opts,
-    maxTotalUrls: Math.min(configuredMaxTotal, neededLimit),
-  });
+  // Mesma lista (e mesma cache) que o índice: um chunk nunca volta a percorrer o catálogo.
+  const urls = await getTenantSitemapUrls(verified.api, verified.origin, opts);
   const slice = urls.slice(index * maxPerSitemap, neededLimit);
   if (index > 0 && slice.length === 0) {
     return { status: 404 };
