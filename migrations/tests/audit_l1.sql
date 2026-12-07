@@ -5,6 +5,38 @@
 
 BEGIN;
 
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
+
 CREATE FUNCTION pg_temp.expect_error(p_sql text, p_state text, p_label text)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -172,7 +204,7 @@ INSERT INTO tenants (id, slug, custom_domain, name, tenant_type, country_code) V
     ('00000000-0000-7000-8000-00000000c00b', 'l1-teste-b', 'l1-b.teste.invalid', 'L1 B', 'national_portal', 'ES');
 
 -- Contexto forjado pelo dono: ignorado (quem não é a app não escolhe o ator).
-SELECT set_config('app.actor_type', 'admin', true);
+SELECT set_config('app.actor_type', 'admin', true), pg_temp.real_admin(true);
 SELECT set_config('app.actor_label', 'forjado', true);
 SELECT set_config('app.actor_id', '00000000-0000-7000-8000-00000000c0ff', true);
 UPDATE tenants SET name = 'L1 A2' WHERE id = '00000000-0000-7000-8000-00000000c00a';
@@ -188,7 +220,7 @@ SET app.current_tenant_id = '00000000-0000-7000-8000-00000000c00a';
 SET app.store_id = '00000000-0000-7000-8000-00000000c0a1';
 -- A 0038 fecha audit_events ao âmbito de loja: as leituras de eventos fazem-se como admin sem impersonação.
 RESET app.store_id;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'tenants.insert' AND target_type = 'tenants'
@@ -232,7 +264,7 @@ SELECT pg_temp.expect_error(
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM stores$q$, 0, 'app sem ator: a loja não ficou');
 RESET app.store_id;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT pg_temp.l1_delta()$q$, 0, 'app sem ator: nada gravado');
 RESET ROLE;
@@ -273,7 +305,7 @@ SELECT pg_temp.expect_error(
 RESET ROLE;
 
 SET ROLE ptmarket_app;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT pg_temp.l1_delta()$q$, 0,
     'app/worker sem ator: nada gravado');
@@ -304,7 +336,7 @@ UPDATE product_variants SET price_cents = 300 WHERE id = '00000000-0000-7000-800
 -- 2.ª mudança: lowest_price_30d já não muda (250), por isso só price_cents muda.
 UPDATE product_variants SET price_cents = 350 WHERE id = '00000000-0000-7000-8000-00000000c0a3';
 RESET app.store_id;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
@@ -339,7 +371,7 @@ SET app.store_id = '00000000-0000-7000-8000-00000000c0a1';
 SELECT set_config('app.actor_type', 'system', true);
 UPDATE product_variants SET stock_qty = stock_qty WHERE id = '00000000-0000-7000-8000-00000000c0a3';
 RESET app.store_id;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT pg_temp.l1_delta()$q$, 0, 'UPDATE sem diferenças não grava');
 
@@ -348,7 +380,7 @@ SET app.store_id = '00000000-0000-7000-8000-00000000c0a1';
 SELECT set_config('app.actor_type', 'system', true);
 DELETE FROM products WHERE id = '00000000-0000-7000-8000-00000000c0a4';
 RESET app.store_id;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'products.delete' AND target_id = '00000000-0000-7000-8000-00000000c0a4'
@@ -358,7 +390,7 @@ SELECT pg_temp.expect_value(
 -- TRUNCATE grava '<tabela>.truncate' (tenant do contexto).
 SELECT set_config('app.actor_type', 'system', true);
 TRUNCATE ptm_l1_probe;
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'ptm_l1_probe.truncate' AND tenant_id = '00000000-0000-7000-8000-00000000c00a'
@@ -387,7 +419,7 @@ RESET ROLE;
 -- Anti-IDOR: cada tenant só lê os seus eventos.
 SET ROLE ptmarket_app;
 SET app.current_tenant_id = '00000000-0000-7000-8000-00000000c00b';
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'ptm_l1_probe.insert' AND actor_label = 'job:l1'
@@ -428,7 +460,7 @@ UPDATE customers SET email = 'novo.l1@teste.invalid' WHERE id = '00000000-0000-7
 
 SET ROLE ptmarket_app;
 SET app.current_tenant_id = '00000000-0000-7000-8000-00000000c00a';
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'customers.insert' AND target_id = '00000000-0000-7000-8000-00000000c0c1'

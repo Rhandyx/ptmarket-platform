@@ -190,11 +190,20 @@ SET ROLE ptmarket_migrator;
 INSERT INTO tenants (id, slug, custom_domain, name, tenant_type, country_code) VALUES
     ('00000000-0000-7000-8000-0000000038a1', 'acc-npt', 'acc-npt.teste.invalid', 'Nacional PT 38', 'national_portal', 'PT');
 RESET ROLE;
+-- Super-admin real (0041): o ator admin 38adad existe na BD (super_admin global, ativo, TOTP) com uma sessão da
+-- plataforma com MFA; app_is_platform_admin() confirma-o (porta da 0026).
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-00000038adad', 'adm@ptm38.test', 'Adm 38', 'v1:a', true);
+INSERT INTO public.user_roles (user_id, role) VALUES ('00000000-0000-7000-8000-00000038adad', 'super_admin');
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-00000038adb1', 'user', '00000000-0000-7000-8000-00000038adad', sha256('38adb1'::bytea),
+     NULL, now(), now() + interval '8 hours');
 
 SET ROLE ptmarket_app;
 SET app.current_tenant_id = '00000000-0000-7000-8000-0000000038a1';
 SET app.actor_type = 'admin';
 SET app.actor_id = '00000000-0000-7000-8000-00000038adad';
+SET app.session_id = '00000000-0000-7000-8000-00000038adb1';
 INSERT INTO stores (id, tenant_id, name, slug, legal_name, nif, iban, email) VALUES
     ('00000000-0000-7000-8000-0000000038b1', '00000000-0000-7000-8000-0000000038a1',
      'Loja L1', 'acc-l1', 'L1 Lda', '500003601', 'PT50000000000000000003601', 'l1@teste.invalid'),
@@ -223,6 +232,7 @@ SELECT audit.audit_append('sponsorship.revoked', 'store_sponsorship', 'sp-1', 'd
     NULL, '00000000-0000-7000-8000-0000000038b1') AS rev_denied \gset
 RESET app.actor_type;
 RESET app.actor_id;
+RESET app.session_id;
 RESET app.current_tenant_id;
 RESET ROLE;
 -- 3c. stores.update pelo superuser (custom_commission_bps; a app não escreve a coluna): L1 'stores.update', ator db.
@@ -280,8 +290,12 @@ SELECT pg_temp.expect_value(
        JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = p.oid
        WHERE p.polrelid = 'audit.audit_events'::regclass AND p.polname = 'store_scope_read'
          AND d.refclassid = 'pg_proc'::regclass
-         AND (SELECT pronamespace FROM pg_proc WHERE oid = d.refobjid) <> 'pg_catalog'::regnamespace$q$,
-    0, 'store_scope_read só depende de funções de pg_catalog (nada de public)');
+         AND (SELECT pronamespace FROM pg_proc WHERE oid = d.refobjid) <> 'pg_catalog'::regnamespace
+         -- 0041: a única exceção é a porta do admin, DEFINER de ptmarket_identity (NOLOGIN).
+         AND NOT (d.refobjid = 'public.app_is_platform_admin()'::regprocedure
+                  AND (SELECT proowner FROM pg_proc WHERE oid = d.refobjid) = 'ptmarket_identity'::regrole
+                  AND (SELECT prosecdef FROM pg_proc WHERE oid = d.refobjid))$q$,
+    0, 'store_scope_read só depende de pg_catalog e de public.app_is_platform_admin() (DEFINER de ptmarket_identity, 0041)');
 -- a) Partições: a app não tem nenhum privilégio direto (só o pai tem GRANT SELECT, que passa pelas policies).
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM pg_partition_tree('audit.audit_events') t
@@ -341,8 +355,15 @@ SET app.impersonator_id = '00000000-0000-7000-8000-00000038adad';
 SELECT pg_temp.expect_value(
     format($q$SELECT count(*) FROM audit.audit_events WHERE id IN (%L, %L, %L)$q$, :'e0', :'e1', :'e2'),
     1, 'admin com impersonação e app.store_id = L1 vê só L1');
--- Admin sem impersonação: lê os dois (e os sem loja), mesmo com app.store_id.
+-- 0041: o GUC admin sozinho (ator sem linha de super_admin nem sessão da plataforma) não dá a exceção.
 RESET app.impersonator_id;
+SELECT pg_temp.expect_value(
+    format($q$SELECT count(*) FROM audit.audit_events WHERE id IN (%L, %L, %L)$q$, :'e0', :'e1', :'e2'),
+    1, 'GUC admin sem super_admin/sessão na BD (0041) e app.store_id = L1 vê só L1');
+-- Admin sem impersonação (super_admin real com sessão da plataforma com MFA): lê os dois (e os sem loja), mesmo
+-- com app.store_id.
+SET app.actor_id = '00000000-0000-7000-8000-00000038adad';
+SET app.session_id = '00000000-0000-7000-8000-00000038adb1';
 SELECT pg_temp.expect_value(
     format($q$SELECT count(*) FROM audit.audit_events WHERE id IN (%L, %L, %L)$q$, :'e0', :'e1', :'e2'),
     3, 'admin sem impersonação lê L1, L2 e sem loja');
@@ -375,6 +396,7 @@ SELECT pg_temp.expect_value(
 RESET app.store_id;
 RESET app.actor_type;
 RESET app.actor_id;
+RESET app.session_id;
 RESET ROLE;
 
 -- Equivalência: com os mesmos GUCs, a policy (expressões inline) mostra exatamente as linhas que as funções de
@@ -480,7 +502,7 @@ SELECT pg_temp.expect_error(
            PERFORM audit_admin.audit_seal();
        END $x$$q$,
     'P0001', 'audit_seal: audit.* depende de objetos de papéis com LOGIN%',
-    'audit_seal recusa a policy com public.app_store_id()/app_is_platform_admin() (dono = migrator, LOGIN)');
+    'audit_seal recusa a policy com public.app_store_id() (dono = migrator, LOGIN)');
 
 -- ---------------------------------------------------------------------------
 -- 5. Selagem: alteração aplicada; o migrator não mexe na policy nem na função; audit_seal() passa.

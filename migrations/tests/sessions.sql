@@ -8,6 +8,38 @@
 
 BEGIN;
 
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
+
 CREATE FUNCTION pg_temp.expect_error(p_sql text, p_state text, p_label text)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -500,8 +532,8 @@ SELECT pg_temp.expect_count(
 SET ROLE ptmarket_app;
 SELECT pg_temp.as_actor('merchant', '00000000-0000-7000-8000-0000000014e1');
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'sessions.insert' AND target_type = 'sessions' AND actor_type = 'merchant'
@@ -544,7 +576,7 @@ SELECT pg_temp.expect_count(
        WHERE target_type IN ('sessions', 'user_passkeys', 'user_recovery_codes')
          AND changes::text ~* '(203\.0\.113|198\.51\.100|c0ffee|cGstW|public_key)'$q$,
     0, 'nenhum evento contém IP, credential_id nem chave pública em claro');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 RESET ROLE;
 
 ROLLBACK;

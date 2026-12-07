@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE stores SET vacation_message = 'x'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "01b06516cc1883d5b11af1255a57bcdfa076d28bb292ca54b2467600e4dc0fc2"
+}

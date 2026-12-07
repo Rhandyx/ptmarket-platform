@@ -7,6 +7,8 @@
 //! como dono (tabela global); as lojas pela app com o âmbito da loja (`begin_store_tx`). Leituras de `audit.*`
 //! sem `query!` (o migrator não tem SELECT na caixa negra): SQL estático.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -593,7 +595,7 @@ async fn national_channel_reads_its_stores_without_opt_out_without_secrets_and_i
 
     // Fora do modo portal, o mesmo tenant só vê as suas lojas (nenhuma de outro tenant). Ator admin:
     // sem âmbito de loja (0035) um anónimo não leria nenhuma; o admin só passa pelo tenant_isolation.
-    let admin = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+    let admin = real_admin::real_admin(&app).await?;
     let mut t = begin_tenant_tx(&app, p.tid(), &admin).await?;
     let tenants = sqlx::query_scalar!("SELECT tenant_id FROM stores")
         .fetch_all(&mut *t)
@@ -676,8 +678,8 @@ async fn white_label_channel_opens_without_national_flag_and_is_not_denied(
     let rid = r
         .request_id
         .ok_or_else(|| anyhow::anyhow!("sem x-request-id"))?;
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    let reader = real_admin::real_admin(&pool).await?;
     let mut tx = begin_tenant_tx(&pool, a.tid(), &reader).await?;
     let rows: Vec<EvRow> = sqlx::query_as(
         "SELECT tenant_id, outcome::text, reason, actor_id

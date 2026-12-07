@@ -10,8 +10,10 @@
 //! Evento global numa `TenantTx`: impossível por tipo (`append_global` só aceita `PlatformTx`);
 //! a BD recusa-o também (42501), provado abaixo com SQL direto. Todas as transações levam `AuditCtx`.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use ptmarket_api::{
-    audit::{ActorType, AuditCtx},
+    audit::AuditCtx,
     error::AppError,
     outbox::{NewEvent, append, append_global},
     tenancy::{TenantId, begin_tenant_tx, db::begin_platform_tx},
@@ -28,8 +30,9 @@ type TestResult = anyhow::Result<()>;
 /// Ator `admin` (sem impersonação): a única exceção ao âmbito por loja da 0035, por isso aqui só o
 /// `tenant_isolation` filtra (é ele que estes testes provam; o âmbito por loja está em
 /// `tests/store_scope.rs`).
-fn actor() -> AuditCtx {
-    AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None)
+/// 0041: o ator `admin` só tem a exceção se for um super_admin real com sessão da plataforma com MFA.
+async fn actor(app: &PgPool) -> anyhow::Result<AuditCtx> {
+    real_admin::real_admin(app).await
 }
 
 /// SQLSTATE devolvido pelo PostgreSQL quando uma linha viola a política RLS.
@@ -111,7 +114,7 @@ async fn insert_store(conn: &mut PgConnection, tenant: TenantId, slug: &str) -> 
 }
 
 async fn seed_store(app: &PgPool, tenant: TenantId, slug: &str) -> anyhow::Result<()> {
-    let mut tx = begin_tenant_tx(app, tenant, &actor()).await?;
+    let mut tx = begin_tenant_tx(app, tenant, &actor(app).await?).await?;
     insert_store(&mut tx, tenant, slug).await?;
     tx.commit().await?;
     Ok(())
@@ -169,7 +172,7 @@ async fn tenant_sees_only_its_own_stores(
     seed_store(&app, a, "a2").await?;
     seed_store(&app, b, "b1").await?;
 
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     let tenants = sqlx::query_scalar!("SELECT tenant_id FROM stores")
         .fetch_all(&mut *tx)
         .await?;
@@ -177,7 +180,7 @@ async fn tenant_sees_only_its_own_stores(
     assert!(tenants.iter().all(|t| *t == a.as_uuid()));
     tx.rollback().await?;
 
-    let mut tx = begin_tenant_tx(&app, b, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, b, &actor(&app).await?).await?;
     assert_eq!(count_stores(&mut tx).await?, 1);
     tx.rollback().await?;
 
@@ -198,7 +201,7 @@ async fn other_tenant_rows_are_rejected_inside_tenant_tx(
     seed_store(&app, b, "b1").await?;
 
     // INSERT com tenant_id de B na transação de A: Err (sem panic).
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     let res = insert_store(&mut tx, b, "intrusa").await;
     assert!(
         res.as_ref().is_err_and(is_rls_violation),
@@ -207,7 +210,7 @@ async fn other_tenant_rows_are_rejected_inside_tenant_tx(
     tx.rollback().await?;
 
     // UPDATE às lojas de B a partir de A não toca em nada.
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     let b_uuid = b.as_uuid();
     let updated = sqlx::query!(
         "UPDATE stores SET name = 'roubada' WHERE tenant_id = $1",
@@ -218,7 +221,7 @@ async fn other_tenant_rows_are_rejected_inside_tenant_tx(
     assert_eq!(updated.rows_affected(), 0);
     tx.commit().await?;
 
-    let mut tx = begin_tenant_tx(&app, b, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, b, &actor(&app).await?).await?;
     let names = sqlx::query_scalar!("SELECT name FROM stores")
         .fetch_all(&mut *tx)
         .await?;
@@ -244,7 +247,7 @@ async fn tenant_context_does_not_leak_after_commit_or_rollback(
     drop(c);
 
     // Fim por COMMIT.
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     insert_store(&mut tx, a, "a1").await?;
     assert_eq!(count_stores(&mut tx).await?, 1);
     tx.commit().await?;
@@ -265,7 +268,7 @@ async fn tenant_context_does_not_leak_after_commit_or_rollback(
     drop(c);
 
     // Fim por ROLLBACK.
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     assert_eq!(count_stores(&mut tx).await?, 1);
     tx.rollback().await?;
 
@@ -314,7 +317,7 @@ async fn outbox_append_respects_tenant_and_transaction(
 
     // Tenant A grava o seu evento; o tenant vem da TenantTx.
     let agg = Uuid::now_v7();
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     let id = append(&mut tx, event(agg)).await?;
     tx.commit().await?;
     assert_eq!(count_events(&worker, agg).await?, 1);
@@ -330,7 +333,7 @@ async fn outbox_append_respects_tenant_and_transaction(
 
     // Evento global numa transação sem contexto: OK.
     let agg_g = Uuid::now_v7();
-    let mut tx = begin_platform_tx(&app, &actor()).await?;
+    let mut tx = begin_platform_tx(&app, &actor(&app).await?).await?;
     let gid = append_global(&mut tx, event(agg_g)).await?;
     tx.commit().await?;
     let tenant_of_global =
@@ -342,7 +345,7 @@ async fn outbox_append_respects_tenant_and_transaction(
     // Na BD, dentro da transação de A: evento de B e evento global são recusados (42501).
     let agg_x = Uuid::now_v7();
     for target in [Some(b.as_uuid()), None] {
-        let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+        let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
         let res = insert_raw_event(&mut tx, target, agg_x).await;
         assert!(
             res.as_ref().is_err_and(is_rls_violation),
@@ -352,7 +355,7 @@ async fn outbox_append_respects_tenant_and_transaction(
     }
 
     // append_global numa PlatformTx com contexto de tenant forçado à mão: Err (sem panic).
-    let mut tx = begin_platform_tx(&app, &actor()).await?;
+    let mut tx = begin_platform_tx(&app, &actor(&app).await?).await?;
     let a_text = a.as_uuid().to_string();
     sqlx::query!(
         "SELECT set_config('app.current_tenant_id', $1, true)",
@@ -370,7 +373,7 @@ async fn outbox_append_respects_tenant_and_transaction(
 
     // Rollback não deixa evento.
     let agg_rb = Uuid::now_v7();
-    let mut tx = begin_tenant_tx(&app, a, &actor()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &actor(&app).await?).await?;
     append(&mut tx, event(agg_rb)).await?;
     tx.rollback().await?;
     assert_eq!(count_events(&worker, agg_rb).await?, 0);

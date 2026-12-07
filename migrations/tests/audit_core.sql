@@ -6,6 +6,31 @@
 -- prova-se em audit_seal.sql, numa sessão dele. Tudo numa transação com ROLLBACK.
 
 BEGIN;
+
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
 SET LOCAL event_triggers = off; -- L2 (0013) desligada só nesta transação: este teste não é sobre DDL
 
 -- Base: eventos que já existiam antes deste teste (ex.: os do sqlx em _sqlx_migrations, L1 da 0010).
@@ -153,8 +178,8 @@ SELECT audit.audit_append('orders.create', 'order', 'o1', 'success', NULL, NULL,
 SELECT audit.audit_append('stores.delete', 'store', 's1', 'denied', 'sem permissão', NULL, NULL);
 
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events WHERE retention_class = 'standard'
        AND chain_key = '00000000-0000-7000-8000-00000000a00a'::uuid
@@ -191,7 +216,7 @@ SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE uuid_extract_version(id) = 7 AND octet_length(hash) = 32$q$,
     5, 'A: ids uuidv7 e hash de 32 bytes');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 
 -- Hash: ip::text inclui a máscara — o mesmo evento com /8 em vez de /32 dá outro hash (host() era igual).
 RESET ROLE;
@@ -222,13 +247,13 @@ SET ROLE ptmarket_app;
 SET app.current_tenant_id = '00000000-0000-7000-8000-00000000a00b';
 SELECT audit.audit_append('stores.update', 'store', 's2', 'success', NULL, NULL, NULL);
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events WHERE retention_class = 'standard' AND chain_seq = 1
        AND prev_hash = decode(repeat('00', 32), 'hex')$q$,
     1, 'B standard: cadeia própria (seq 1)');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 SELECT pg_temp.expect_error(
     $q$SELECT audit.audit_append('stores.update', 'store', 's2', 'success', NULL, NULL, NULL,
                            '00000000-0000-7000-8000-00000000a00a')$q$,
@@ -249,8 +274,8 @@ SET app.actor_type = 'merchant';
 -- ---------------------------------------------------------------------------
 SET app.current_tenant_id = '00000000-0000-7000-8000-00000000a00a';
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events WHERE tenant_id = '00000000-0000-7000-8000-00000000a00b'$q$,
     0, 'tenant A não lê eventos do B');
@@ -260,7 +285,7 @@ SELECT pg_temp.expect_value(
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit_hash_check WHERE hash = recomputed$q$,
     5, 'A: hash recalculado em SQL = hash gravado (5/5)');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 
 -- Plataforma (sem tenant): a app sem contexto grava com p_tenant_id NULL mas lê 0 linhas.
 SET app.current_tenant_id = '';
@@ -278,11 +303,11 @@ SELECT pg_temp.expect_error(
     'P0001', 'app sem contexto, ator ≠ system, com p_tenant_id ⇒ recusado (não injeta na cadeia de outro tenant)');
 SET app.actor_type = 'system';
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value($q$SELECT count(*) FROM audit.audit_events$q$, 0, 'app sem contexto lê 0 linhas');
 SELECT pg_temp.expect_value($q$SELECT count(*) FROM audit_hash_check$q$, 0, 'app sem contexto lê 0 linhas (vista)');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 RESET ROLE;
 SET ROLE ptmarket_audit_writer;
 SELECT pg_temp.expect_value(
@@ -578,13 +603,13 @@ SET ROLE ptmarket_app;
 SET app.current_tenant_id = '00000000-0000-7000-8000-00000000a00c';
 SELECT audit.audit_append('stores.update', 'store', 's3', 'success', NULL, NULL, NULL);
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_value(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE tableoid = 'audit.audit_events_standard_default'::regclass AND chain_seq = 1$q$,
     1, 'data fora das partições mensais cai na DEFAULT');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 RESET ROLE;
 SET ROLE ptmarket_worker;
 SELECT pg_temp.expect_value(

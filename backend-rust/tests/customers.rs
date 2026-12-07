@@ -6,6 +6,8 @@
 //! de `audit.*` e da função `identity_customer_credentials` sem `query!` (o migrator não tem
 //! privilégios para o EXPLAIN): SQL estático com casts.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -415,8 +417,8 @@ async fn events(
     rid: Option<Uuid>,
     action: Option<&str>,
 ) -> anyhow::Result<Vec<EvRow>> {
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    let reader = real_admin::real_admin(app).await?;
     let mut tx = begin_tenant_tx(app, t.tid(), &reader).await?;
     let rows: Vec<EvRow> = sqlx::query_as(
         "SELECT action::text, outcome::text, reason::text, actor_type::text, actor_id::uuid,

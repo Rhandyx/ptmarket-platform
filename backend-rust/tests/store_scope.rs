@@ -7,6 +7,8 @@
 //! entidades semeiam-se como dono; lojas, produtos e patrocínios pela app, com o âmbito certo.
 //! O lado do extractor (404 + `idor`) está em `tests/rbac.rs`.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use ptmarket_api::{
     audit::{ActorType, AuditCtx},
     identity::rbac::{SponsorScope, StoreScope},
@@ -649,6 +651,125 @@ async fn store_scope_of_another_tenant_sees_and_changes_nothing(
         .fetch_one(&mut *tx)
         .await?;
     assert_eq!(name, "tienda");
+    tx.rollback().await?;
+    Ok(())
+}
+
+/// 0041 (dívida do 08b, G1): a exceção do admin é confirmada na BD. O GUC `admin` sozinho (ator
+/// sem linha de super_admin, sessão inexistente), a impersonação e uma sessão sem MFA não leem nem
+/// escrevem lojas, patrocínios ou auditoria; o super_admin real com sessão da plataforma com MFA sim.
+/// `decided_by` só aceita o próprio `app.actor_id`.
+#[sqlx::test(migrations = "../migrations")]
+async fn platform_admin_exception_is_confirmed_in_the_db(
+    opts: PgPoolOptions,
+    conn: PgConnectOptions,
+) -> TestResult {
+    let owner = owner_pool(&opts, &conn).await?;
+    let pt = seed_tenant(
+        &owner,
+        "nacional-pt",
+        TenantType::NationalPortal,
+        CountryCode::Pt,
+    )
+    .await?;
+    let (camara, _) = seed_entities(&owner).await?;
+    let app = app_pool(&opts, &conn, 2).await?;
+    let l1 = seed_store(&app, pt, "loja-1").await?;
+    let _l2 = seed_store(&app, pt, "loja-2").await?;
+    let sp = request_sponsorship(&app, &l1, camara).await?;
+    let real = real_admin::real_admin(&app).await?;
+    let other = real_admin::real_admin(&app).await?;
+    let (Some(real_id), Some(real_sid), Some(other_id)) =
+        (real.actor_id(), real.session_id(), other.actor_id())
+    else {
+        anyhow::bail!("admin real sem ator ou sessão");
+    };
+
+    // Sem exceção: GUC admin sem linha na BD, impersonação, sessão de outro admin sem MFA.
+    let fake = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None)
+        .with_session_for_tests(Uuid::now_v7());
+    let imp = AuditCtx::for_tests(ActorType::Admin, Some(real_id), Some(other_id), None)
+        .with_session_for_tests(real_sid);
+    let no_mfa_sid = Uuid::now_v7();
+    // sessions tem FORCE RLS: o dono semeia com o FORCE desligado só nesta transação.
+    let mut otx = owner.begin().await?;
+    sqlx::query("ALTER TABLE sessions NO FORCE ROW LEVEL SECURITY")
+        .execute(&mut *otx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (id, subject_type, subject_id, token_hash, tenant_id, expires_at)
+         VALUES ($1, 'user', $2, sha256($1::text::bytea), NULL, now() + interval '8 hours')",
+    )
+    .bind(no_mfa_sid)
+    .bind(real_id)
+    .execute(&mut *otx)
+    .await?;
+    sqlx::query("ALTER TABLE sessions FORCE ROW LEVEL SECURITY")
+        .execute(&mut *otx)
+        .await?;
+    otx.commit().await?;
+    let no_mfa = AuditCtx::for_tests(ActorType::Admin, Some(real_id), None, None)
+        .with_session_for_tests(no_mfa_sid);
+    for (label, ctx) in [
+        ("GUC só", &fake),
+        ("impersonação", &imp),
+        ("sem MFA", &no_mfa),
+    ] {
+        let mut tx = begin_tenant_tx(&app, pt, ctx).await?;
+        let stores: i64 = sqlx::query_scalar("SELECT count(*) FROM stores")
+            .fetch_one(&mut *tx)
+            .await?;
+        let sps: i64 = sqlx::query_scalar("SELECT count(*) FROM store_sponsorships")
+            .fetch_one(&mut *tx)
+            .await?;
+        let evs: i64 = sqlx::query_scalar("SELECT count(*)::int8 FROM audit.audit_events")
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!((stores, sps, evs), (0, 0, 0), "{label}");
+        let r = sqlx::query!("UPDATE stores SET vacation_message = 'x'")
+            .execute(&mut *tx)
+            .await?;
+        assert_eq!(r.rows_affected(), 0, "{label}");
+        tx.rollback().await?;
+    }
+
+    // Admin real: lê as duas lojas, o patrocínio e a auditoria do tenant.
+    let mut tx = begin_tenant_tx(&app, pt, &real).await?;
+    let stores: i64 = sqlx::query_scalar("SELECT count(*) FROM stores")
+        .fetch_one(&mut *tx)
+        .await?;
+    let sps: i64 = sqlx::query_scalar("SELECT count(*) FROM store_sponsorships")
+        .fetch_one(&mut *tx)
+        .await?;
+    let evs: i64 = sqlx::query_scalar("SELECT count(*)::int8 FROM audit.audit_events")
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!((stores, sps), (2, 1));
+    assert!(evs > 0, "o admin real lê a auditoria do tenant");
+
+    // decided_by de outro utilizador → recusado pela RLS; o próprio passa.
+    let err = sqlx::query!(
+        "UPDATE store_sponsorships SET status = 'rejected', decided_at = now(), decided_by = $2
+         WHERE id = $1",
+        sp,
+        other_id
+    )
+    .execute(&mut *tx)
+    .await
+    .err()
+    .ok_or_else(|| anyhow::anyhow!("decided_by de outro utilizador passou"))?;
+    assert_eq!(sqlstate(&err).as_deref(), Some(RLS_VIOLATION), "{err:?}");
+    tx.rollback().await?;
+    let mut tx = begin_tenant_tx(&app, pt, &real).await?;
+    let r = sqlx::query!(
+        "UPDATE store_sponsorships SET status = 'rejected', decided_at = now(), decided_by = $2
+         WHERE id = $1",
+        sp,
+        real_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    assert_eq!(r.rows_affected(), 1);
     tx.rollback().await?;
     Ok(())
 }

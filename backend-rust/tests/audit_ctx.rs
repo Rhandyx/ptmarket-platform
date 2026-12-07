@@ -9,6 +9,8 @@
 //! Leituras de `audit.*` sem `query!`: a verificação em compilação (EXPLAIN) corre como o migrator,
 //! que a selagem deixou sem privilégios em `audit.*`. SQL estático, tudo por parâmetro.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::net::IpAddr;
 
 use ptmarket_api::{
@@ -170,39 +172,47 @@ fn event(action: &'static str, changes: Option<serde_json::Value>) -> AuditEvent
     }
 }
 
-// 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-fn reader() -> AuditCtx {
-    AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None)
-}
+/// Valores antigos de `app.actor_type`, `app.impersonator_id`, `app.actor_id` e `app.session_id`.
+type ViewGucs = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
-/// Leitura na MESMA transação que escreveu com outro ator: vista de admin só para a leitura.
-/// Devolve (`app.actor_type`, `app.impersonator_id`) antigos para `restore_view`.
-// 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-async fn admin_view(tx: &mut TenantTx) -> sqlx::Result<(Option<String>, Option<String>)> {
-    let old: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT current_setting('app.actor_type', true), current_setting('app.impersonator_id', true)",
+/// Leitura na MESMA transação que escreveu com outro ator: vista do admin real `adm` (0041: super_admin
+/// com sessão da plataforma com MFA) só para a leitura. Devolve os GUCs antigos para `restore_view`.
+// 0038/0041: a auditoria é fail-closed por loja; ler como admin real sem impersonação.
+async fn admin_view(tx: &mut TenantTx, adm: &AuditCtx) -> sqlx::Result<ViewGucs> {
+    let old: ViewGucs = sqlx::query_as(
+        "SELECT current_setting('app.actor_type', true), current_setting('app.impersonator_id', true),
+                current_setting('app.actor_id', true), current_setting('app.session_id', true)",
     )
     .fetch_one(&mut **tx)
     .await?;
     sqlx::query(
-        "SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true)",
+        "SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true),
+                set_config('app.actor_id', $1::text, true), set_config('app.session_id', $2::text, true)",
     )
+    .bind(adm.actor_id().map(|u| u.to_string()))
+    .bind(adm.session_id().map(|u| u.to_string()))
     .execute(&mut **tx)
     .await?;
     Ok(old)
 }
 
 /// Repõe o ator da transação depois de `admin_view`.
-async fn restore_view(
-    tx: &mut TenantTx,
-    old: (Option<String>, Option<String>),
-) -> sqlx::Result<()> {
+async fn restore_view(tx: &mut TenantTx, old: ViewGucs) -> sqlx::Result<()> {
     sqlx::query(
         "SELECT set_config('app.actor_type', coalesce($1, ''), true),
-                set_config('app.impersonator_id', coalesce($2, ''), true)",
+                set_config('app.impersonator_id', coalesce($2, ''), true),
+                set_config('app.actor_id', coalesce($3, ''), true),
+                set_config('app.session_id', coalesce($4, ''), true)",
     )
     .bind(old.0)
     .bind(old.1)
+    .bind(old.2)
+    .bind(old.3)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -318,6 +328,7 @@ async fn record_writes_masked_event_in_same_tx_and_respects_tenant(
     let a = seed_tenant(&owner, "nacional-a", "PT").await?;
     let b = seed_tenant(&owner, "nacional-b", "ES").await?;
     let app = app_pool(&opts, &conn, 2).await?;
+    let adm = real_admin::real_admin(&app).await?;
 
     // Evento semântico com segredos: sai mascarado.
     let ctx = merchant(None);
@@ -330,7 +341,7 @@ async fn record_writes_masked_event_in_same_tx_and_respects_tenant(
     assert!(!ctx.is_recorded());
     let id = record(&mut tx, event("store.settings_changed", Some(changes))).await?;
     assert!(!ctx.is_recorded(), "a marca só vale depois do COMMIT");
-    let old = admin_view(&mut tx).await?;
+    let old = admin_view(&mut tx, &adm).await?;
     let (actor_type, actor_id, request_id, outcome, changes, tenant_id): RecordRow =
         sqlx::query_as(
             "SELECT actor_type::text, actor_id, request_id, outcome::text, changes, tenant_id
@@ -360,12 +371,12 @@ async fn record_writes_masked_event_in_same_tx_and_respects_tenant(
     let ctx_rb = merchant(None);
     let mut tx = begin_tenant_tx(&app, a, &ctx_rb).await?;
     let rb_id = record(&mut tx, event("store.settings_changed", None)).await?;
-    let old = admin_view(&mut tx).await?;
+    let old = admin_view(&mut tx, &adm).await?;
     assert_eq!(count_event(&mut tx, rb_id).await?, 1);
     restore_view(&mut tx, old).await?;
     tx.rollback().await?;
     assert!(!ctx_rb.is_recorded(), "rollback não pode marcar");
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     assert_eq!(
         count_event(&mut tx, rb_id).await?,
         0,
@@ -375,7 +386,7 @@ async fn record_writes_masked_event_in_same_tx_and_respects_tenant(
     tx.rollback().await?;
 
     // Anti-IDOR: o tenant B não lê o evento de A.
-    let mut tx = begin_tenant_tx(&app, b, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, b, &adm).await?;
     assert_eq!(count_event(&mut tx, id).await?, 0, "B leu o evento de A");
     tx.rollback().await?;
 
@@ -386,7 +397,7 @@ async fn record_writes_masked_event_in_same_tx_and_respects_tenant(
     let pid = record(&mut ptx, event("platform.job_ran", None)).await?;
     ptx.commit().await?;
     assert!(sys.is_recorded());
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     assert_eq!(count_event(&mut tx, pid).await?, 0);
     tx.rollback().await?;
     Ok(())
@@ -429,6 +440,7 @@ async fn chain_race_in_repeatable_read_retries_and_stays_contiguous(
     let owner = owner_pool(&opts, &conn).await?;
     let a = seed_tenant(&owner, "nacional-a", "PT").await?;
     let app = app_pool_repeatable_read(&opts, &conn, 2).await?;
+    let adm = real_admin::real_admin(&app).await?;
 
     // Cadeia já iniciada (cabeça existe).
     record_once(&app, a, &merchant(None)).await?;
@@ -472,7 +484,7 @@ async fn chain_race_in_repeatable_read_retries_and_stays_contiguous(
     }
 
     // Cadeia contígua e sem repetidos: tenants.insert (L1, 'db' do seed) + inicial + T1 + T2 repetida + 4.
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     let a_uuid = a.as_uuid();
     let seqs: Vec<i64> = sqlx::query_scalar(
         "SELECT chain_seq FROM audit.audit_events
@@ -497,6 +509,7 @@ async fn record_rejects_oversized_event_without_truncating(
     let owner = owner_pool(&opts, &conn).await?;
     let a = seed_tenant(&owner, "nacional-a", "PT").await?;
     let app = app_pool(&opts, &conn, 1).await?;
+    let adm = real_admin::real_admin(&app).await?;
     let ctx = merchant(None);
     let mut tx = begin_tenant_tx(&app, a, &ctx).await?;
 
@@ -530,7 +543,7 @@ async fn record_rejects_oversized_event_without_truncating(
     let id = record(&mut tx, nul).await?;
     tx.commit().await?;
     assert!(ctx.is_recorded());
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     let (target_id, reason, changes): (Option<String>, Option<String>, Option<serde_json::Value>) =
         sqlx::query_as("SELECT target_id, reason, changes FROM audit.audit_events WHERE id = $1")
             .bind(id)
@@ -555,9 +568,10 @@ async fn store_tx_reads_only_its_own_store_events(
     let owner = owner_pool(&opts, &conn).await?;
     let a = seed_tenant(&owner, "nacional-a", "PT").await?;
     let app = app_pool(&opts, &conn, 1).await?;
+    let adm = real_admin::real_admin(&app).await?;
     let (l1, l2) = (Uuid::now_v7(), Uuid::now_v7());
 
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     let mut ev = event("store.ping", None);
     ev.store_id = Some(l1);
     let e1 = record(&mut tx, ev).await?;
@@ -582,7 +596,7 @@ async fn store_tx_reads_only_its_own_store_events(
     tx.rollback().await?;
 
     // Controlo: os três existem (o 0 acima é da policy, não da falta de linhas).
-    let mut tx = begin_tenant_tx(&app, a, &reader()).await?;
+    let mut tx = begin_tenant_tx(&app, a, &adm).await?;
     for id in [e1, e2, e0] {
         assert_eq!(count_event(&mut tx, id).await?, 1);
     }

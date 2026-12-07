@@ -8,6 +8,8 @@
 //! Câmara B (canal CB) · `s3` sem patrocínio, isenta pelo art. 53.º. Categorias `t-raiz` ←
 //! `t-meio` ← `t-folha` (p1, s1); `t-outra` (p2, s2); `t-vazia` sem produtos.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv6Addr, SocketAddr},
@@ -1078,7 +1080,7 @@ async fn anonymous_reads_leave_no_audit_event_nor_session(
     }
     // Nada na BD (lido como admin dentro de cada tenant) …
     for (tenant, rids) in &by_tenant {
-        let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+        let reader = real_admin::real_admin(&w.app).await?;
         let mut tx = begin_tenant_tx(&w.app, TenantId::for_tests(*tenant), &reader).await?;
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM audit.audit_events WHERE request_id = ANY($1)",

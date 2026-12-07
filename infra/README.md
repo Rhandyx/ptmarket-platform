@@ -68,7 +68,7 @@ o `migrations/tests/run.sh` corre o mesmo ficheiro no seu postgres descartável.
   `0026_admin_read_events_v2` (só com `session_user` = `ptmarket_app`, grava `admin.audit_timeline.read` na cadeia,
   24 h sem filtro seletivo, `chain_ok` com a cauda) → `0038_critical_kinds_commission` (kinds críticos
   `commission_base_change`, `billing_tiers_change`, `store_commission_override`, `sponsorship_revoked`, só com
-  `success`; policy RESTRICTIVE `store_scope_read` em `audit_events`: só a loja de `app.store_id` ou o admin sem impersonação, só com `pg_catalog`). O bootstrap recusa
+  `success`; policy RESTRICTIVE `store_scope_read` em `audit_events`: só a loja de `app.store_id` ou o admin sem impersonação, só com `pg_catalog`) → `0041_platform_admin_gate` (dono de `public.app_is_platform_admin()` → `ptmarket_identity`, depois de conferir o corpo aprovado por sha256; `store_scope_read` passa a chamar essa DEFINER, que confirma na BD super_admin com TOTP + sessão da plataforma com MFA). O bootstrap recusa
   `requires` que não seja uma alteração aprovada ou uma cadeia com ramos; `audit_upgrade` recusa uma alteração cuja
   anterior não esteja em `sealed_changes_applied` nesta BD ("<nome> exige <anterior> aplicada antes").
   `audit_upgrade` sela antes e depois do `EXECUTE` (os objetos criados nascem com dono `postgres` e a selagem

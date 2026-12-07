@@ -9,6 +9,8 @@
 
 mod common;
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -458,9 +460,10 @@ async fn enable_totp(owner: &PgPool, user: Uuid) -> TestResult {
 }
 
 /// Eventos do tenant `t` (recusas num Host de canal), como JSON.
-async fn tenant_events(app: &PgPool, t: &Tenant) -> anyhow::Result<Vec<Value>> {
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+async fn tenant_events(app: &PgPool, owner: &PgPool, t: &Tenant) -> anyhow::Result<Vec<Value>> {
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    // A pool da app é um login real de ptmarket_app: o admin real nasce pela do dono.
+    let reader = real_admin::real_admin(owner).await?;
     let mut tx = begin_tenant_tx(app, t.tid(), &reader).await?;
     let rows: Vec<(Value,)> =
         sqlx::query_as("SELECT to_jsonb(e) FROM audit.audit_events e ORDER BY chain_seq")
@@ -654,7 +657,7 @@ async fn merchant_scope_idor_owner_and_me(
     // Host de canal: o mesmo 401 de uma password errada + `no_role_here` (no tenant do canal).
     let (right, wrong) = right_and_wrong(&pool, &c.domain, "staff@x.pt").await?;
     same_as_wrong_password(&right, &wrong, "merchant");
-    let evs = tenant_events(&pool, &c).await?;
+    let evs = tenant_events(&pool, &owner, &c).await?;
     assert_eq!(
         count(&evs, |e| is(e, "action", "auth.staff_login")
             && is(e, "reason", "no_role_here")),
@@ -857,7 +860,7 @@ async fn admins_sponsor_super_admin_inactive_and_customer(
         "{evs:?}"
     );
     // As 3 recusas num canal ficaram no tenant do canal, com `no_role_here`.
-    let evs = tenant_events(&pool, &a).await?;
+    let evs = tenant_events(&pool, &owner, &a).await?;
     assert_eq!(
         count(&evs, |e| is(e, "action", "auth.staff_login")
             && is(e, "reason", "no_role_here")),

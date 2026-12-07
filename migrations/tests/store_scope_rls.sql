@@ -96,10 +96,42 @@ END
 $$;
 
 -- Contexto: ator, loja e entidade (locais à transação, como o TenantTx).
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
 CREATE FUNCTION pg_temp.ctx(p_actor text, p_store text, p_entity text)
 RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM set_config('app.actor_type', p_actor, true);
+    PERFORM pg_temp.real_admin(p_actor = 'admin');
     PERFORM set_config('app.store_id', p_store, true);
     PERFORM set_config('app.sponsor_entity_id', p_entity, true);
 END
@@ -114,13 +146,14 @@ SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM pg_proc p
        WHERE p.oid IN ('public.app_store_id()'::regprocedure, 'public.app_sponsor_entity_id()'::regprocedure,
                        'public.app_is_platform_admin()'::regprocedure)
-         AND NOT p.prosecdef AND p.provolatile = 's'
+         -- 0041: app_is_platform_admin passou a DEFINER (dona ptmarket_identity; tests/platform_admin_gate.sql).
+         AND p.prosecdef = (p.oid = 'public.app_is_platform_admin()'::regprocedure) AND p.provolatile = 's'
          AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
          AND has_function_privilege('ptmarket_app', p.oid, 'EXECUTE')
          AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0)
          AND NOT has_function_privilege('ptmarket_worker', p.oid, 'EXECUTE')
          AND NOT has_function_privilege('ptmarket_portal', p.oid, 'EXECUTE')$q$,
-    3, 'app_store_id/app_sponsor_entity_id/app_is_platform_admin: INVOKER, STABLE, search_path fixo, EXECUTE só da app');
+    3, 'app_store_id/app_sponsor_entity_id: INVOKER; app_is_platform_admin: DEFINER (0041); STABLE, search_path fixo, EXECUTE só da app');
 
 -- Toda a tabela de public com store_id ou FK para stores/products/product_variants tem as 4 policies RESTRICTIVE
 -- (SELECT, INSERT, UPDATE, DELETE) para ptmarket_app. Exceção: user_roles (só own_select).

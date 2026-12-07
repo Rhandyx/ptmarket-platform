@@ -4,9 +4,40 @@
 -- Tudo com ROLLBACK.
 BEGIN;
 
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
 -- Ator admin (0035): este teste escreve e lê várias lojas do mesmo tenant de seguida; o âmbito por loja
 -- (app.store_id) é provado em store_scope_rls.sql. Os trincos por coluna (GRANT) não dependem do ator.
-SELECT set_config('app.actor_type', 'admin', true);
+SELECT set_config('app.actor_type', 'admin', true), pg_temp.real_admin(true);
 SELECT set_config('app.actor_label', 'test', true);
 
 CREATE FUNCTION pg_temp.expect_error(p_sql text, p_state text, p_label text)

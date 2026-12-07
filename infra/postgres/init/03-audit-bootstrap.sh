@@ -3241,6 +3241,59 @@ COMMENT ON POLICY store_scope_read ON audit.audit_events IS
     'atualizar numa alteração selada nova.';
 $chg_0038$);
 
+-- ---------------------------------------------------------------------------
+-- APROVADA: 0041_platform_admin_gate (dívida do 08b, ponto 1; achado G1). Disparada por
+--   migrations/0041_platform_admin_gate.sql. Exige 0038.
+--   public.app_is_platform_admin() passa a DEFINER com a porta da 0026 confirmada na BD (super_admin global ativo com
+--     TOTP + sessão da plataforma com MFA, não revogada nem expirada; sem impersonação). A migration faz o CREATE OR
+--     REPLACE (dono = quem migra); esta alteração confere o corpo aprovado (sha256 do prosrc), plpgsql, STABLE,
+--     DEFINER, retorno boolean e search_path fixo, e só então passa o dono para ptmarket_identity (NOLOGIN; o
+--     superuser não precisa do CREATE temporário em public, cujo REVOKE seria "contract" para o
+--     check-migration-compat). Depois disto o migrator não muda o corpo DIRETAMENTE (não é dono nem herda o dono;
+--     ptmarket_identity sem CREATE em public). Risco residual aceite (auditoria G1, 07/12): o migrator continua membro
+--     de ptmarket_identity (ADMIN/SET, guarda B) e uma migration futura podia dar-se INHERIT e reescrever o corpo; a
+--     audit_seal não confere o prosrc. Mitigação: revisão a duas pessoas das migrations + pgaudit/WORM; o migrator já
+--     é dono de users/user_roles/sessions (forjaria as linhas da porta de qualquer forma).
+--   Policy store_scope_read (0038) em audit.audit_events: a parte do admin deixa de duplicar o GUC e chama
+--     public.app_is_platform_admin() (dono NOLOGIN: a audit_seal aceita a dependência). A parte da loja continua
+--     inline (app_store_id() é de quem migra, com LOGIN). O DEFINER corre como ptmarket_identity e lê só public
+--     (nenhuma DEFINER de audit.* lê public: esta é de public e não chama audit.*).
+-- ---------------------------------------------------------------------------
+INSERT INTO pg_temp.ptm_sealed_changes_new (name, requires, sql) VALUES ('0041_platform_admin_gate', '0038_critical_kinds_commission', $chg_0041$
+DO $do$
+DECLARE
+    v_fn oid := pg_catalog.to_regprocedure('public.app_is_platform_admin()');
+BEGIN
+    IF v_fn IS NULL OR NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+        WHERE p.oid = v_fn
+          AND l.lanname = 'plpgsql'
+          AND p.prosecdef
+          AND p.provolatile = 's'
+          AND p.prorettype = 'pg_catalog.bool'::pg_catalog.regtype
+          AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']::text[]
+          AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc, 'UTF8')), 'hex')
+              = '917b05d8346ea7095e0cba009c95654fd656fb3360b6f090674f2d02042bbaad') THEN
+        RAISE EXCEPTION '0041_platform_admin_gate: public.app_is_platform_admin() não é a DEFINER aprovada '
+                        '(corpo, plpgsql, STABLE, search_path)';
+    END IF;
+END
+$do$;
+
+ALTER FUNCTION public.app_is_platform_admin() OWNER TO ptmarket_identity;
+
+ALTER POLICY store_scope_read ON audit.audit_events
+    USING (store_id = (SELECT NULLIF(pg_catalog.current_setting('app.store_id', true), '')::uuid)
+           OR (SELECT public.app_is_platform_admin()));
+
+COMMENT ON POLICY store_scope_read ON audit.audit_events IS
+    'Âmbito por loja na leitura da app (0038), fechado: só a loja de app.store_id ou o admin confirmado na BD por '
+    'public.app_is_platform_admin() (DEFINER de ptmarket_identity, porta da 0026, 0041); sem âmbito de loja nem '
+    'admin, 0 linhas. A parte da loja DUPLICA public.app_store_id() (0035), só com pg_catalog.';
+$chg_0041$);
+
 -- Upsert das aprovadas; recusa mudar o texto de uma já aplicada nesta BD.
 DO $$
 DECLARE

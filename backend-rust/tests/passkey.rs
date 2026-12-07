@@ -8,6 +8,8 @@
 //! Contas e papéis nascem pelo dono (`NO FORCE ROW LEVEL SECURITY` só dentro da transação do seed).
 //! Leituras de `audit.*` sem `query!` (schema selado).
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -587,9 +589,10 @@ async fn notices(owner: &PgPool) -> anyhow::Result<Vec<String>> {
 }
 
 /// Eventos do tenant como JSON (linha inteira, para procurar segredos).
-async fn tenant_events(app: &PgPool, t: &Tenant) -> anyhow::Result<Vec<Value>> {
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+async fn tenant_events(app: &PgPool, owner: &PgPool, t: &Tenant) -> anyhow::Result<Vec<Value>> {
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    // A pool da app é um login real de ptmarket_app: o admin real nasce pela do dono.
+    let reader = real_admin::real_admin(owner).await?;
     let mut tx = begin_tenant_tx(app, TenantId::for_tests(t.id), &reader).await?;
     let rows: Vec<(Value,)> =
         sqlx::query_as("SELECT to_jsonb(e) FROM audit.audit_events e ORDER BY chain_seq")
@@ -831,7 +834,7 @@ async fn staff_passkey_lifecycle(opts: PgPoolOptions, conn: PgConnectOptions) ->
         3,
         "{evs:#?}"
     );
-    let evs_b = tenant_events(&pool, &b).await?;
+    let evs_b = tenant_events(&pool, &owner, &b).await?;
     assert_eq!(denied(&evs_b, "auth.passkey_login", "ceremony"), 1);
 
     // `origin` de outro host no clientDataJSON → 401 (verificação).
@@ -851,7 +854,7 @@ async fn staff_passkey_lifecycle(opts: PgPoolOptions, conn: PgConnectOptions) ->
     // Passkey registada na plataforma não entra num Host de canal.
     let r = passkey_login(&app, hb, &mut auth_u, &cred_u, u).await?;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
-    let evs_b = tenant_events(&pool, &b).await?;
+    let evs_b = tenant_events(&pool, &owner, &b).await?;
     assert_eq!(denied(&evs_b, "auth.passkey_login", "rp_mismatch"), 1);
 
     // Contador regressivo (ambos > 0) → recusa `cloned_authenticator`, sem sessão nem contador novo.
@@ -1019,7 +1022,7 @@ async fn staff_passkeys_single_rp_id(opts: PgPoolOptions, conn: PgConnectOptions
     let r_none = passkey_login(&app, hb, &mut auth_none, &cred_none, w).await?;
     assert_eq!(r_none.status, StatusCode::UNAUTHORIZED, "{}", r_none.body);
     assert_eq!(r_staff.body, r_none.body);
-    let evs_b = tenant_events(&pool, &b).await?;
+    let evs_b = tenant_events(&pool, &owner, &b).await?;
     assert_eq!(denied_on(&evs_b, "rp_mismatch", id_ok), 1, "{evs_b:#?}");
     assert_eq!(
         denied(&evs_b, "auth.passkey_login", "unknown_credential"),
@@ -1037,7 +1040,7 @@ async fn staff_passkeys_single_rp_id(opts: PgPoolOptions, conn: PgConnectOptions
     let r = auth_finish(&app, PLATFORM, &pid, &psigned).await?;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
     assert!(r.set_cookie.is_none());
-    let evs_b = tenant_events(&pool, &b).await?;
+    let evs_b = tenant_events(&pool, &owner, &b).await?;
     assert_eq!(denied_on(&evs_b, "rp_mismatch", id_old), 1);
     let evs = platform_events(&reader, &pool).await?;
     assert_eq!(denied_on(&evs, "rp_mismatch", id_old), 1, "{evs:#?}");

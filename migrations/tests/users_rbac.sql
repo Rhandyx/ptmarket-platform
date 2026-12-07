@@ -7,6 +7,38 @@
 
 BEGIN;
 
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
+
 CREATE FUNCTION pg_temp.expect_error(p_sql text, p_state text, p_label text)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
@@ -484,18 +516,20 @@ SELECT pg_temp.expect_count(
 -- Proibida função que liste utilizadores: ptmarket_identity só é dono dos lookups (0 ou 1 linha cada) e de uma
 -- exceção na allowlist: identity_admin_read_events (0025/0026), até 100 linhas de EVENTOS da caixa negra (nunca
 -- utilizadores), só para super_admin com TOTP e sessão da plataforma com 2FA; e as 3 de revisão das verificações
--- de loja (0037: até 100 verificações, nunca utilizadores), com a mesma porta.
+-- de loja (0037: até 100 verificações, nunca utilizadores), com a mesma porta; e app_is_platform_admin (0041: só
+-- um booleano, a mesma porta para as policies).
 -- 14: lookups de sessão e passkey
 SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM (SELECT array_agg(p.oid::regprocedure::text ORDER BY p.oid::regprocedure::text) AS fns
                              FROM pg_proc p WHERE p.proowner = 'ptmarket_identity'::regrole) s
-       WHERE s.fns = ARRAY['identity_admin_read_events(timestamp with time zone,timestamp with time zone,uuid,uuid,uuid,uuid,text,text,timestamp with time zone,uuid,integer)',
+       WHERE s.fns = ARRAY['app_is_platform_admin()',
+                           'identity_admin_read_events(timestamp with time zone,timestamp with time zone,uuid,uuid,uuid,uuid,text,text,timestamp with time zone,uuid,integer)',
                            'identity_admin_verification_decide(uuid,boolean,text)',
                            'identity_admin_verification_secret(uuid)',
                            'identity_admin_verifications_list(text,timestamp with time zone,uuid,integer)',
                            'identity_customer_credentials(text)', 'identity_passkey_lookup(bytea)',
                            'identity_session_lookup(bytea)', 'identity_user_credentials(text)']$q$,
-    1, 'ptmarket_identity não é dono de mais nenhuma função (allowlist exata de 8)');
+    1, 'ptmarket_identity não é dono de mais nenhuma função (allowlist exata de 9; 0041: app_is_platform_admin, booleano da porta do admin)');
 
 -- ---------------------------------------------------------------------------
 -- 5. Caixa negra: o UPDATE de password_hash / totp_secret_enc deixou evento com o ator, sem os valores.
@@ -503,8 +537,8 @@ SELECT pg_temp.expect_count(
 SET ROLE ptmarket_app;
 SELECT pg_temp.as_actor('merchant', '00000000-0000-7000-8000-0000000013e1');
 -- A 0038 fecha audit_events ao âmbito de loja: leituras como admin sem impersonação; ator anterior reposto a seguir.
-SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true);
-SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true);
+SELECT set_config('ptm.prev_actor', COALESCE(current_setting('app.actor_type', true), ''), true), set_config('ptm.prev_imp', COALESCE(current_setting('app.impersonator_id', true), ''), true), set_config('ptm.prev_aid', COALESCE(current_setting('app.actor_id', true), ''), true), set_config('ptm.prev_sid', COALESCE(current_setting('app.session_id', true), ''), true);
+SELECT set_config('app.actor_type', 'admin', true), set_config('app.impersonator_id', '', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_count(
     $q$SELECT count(*) FROM audit.audit_events
        WHERE action = 'users.update' AND target_type = 'users' AND actor_type = 'merchant'
@@ -533,7 +567,7 @@ SELECT pg_temp.expect_count(
        WHERE target_type IN ('users', 'user_roles')
          AND changes::text ~* '(argon2id|ZW5jLXRvdHA|Tk9WTy|Lojista|teste\.invalid|Xavier|Yara|Sofia|Zeca|Wanda|Patrocinio)'$q$,
     0, 'eventos de users/user_roles sem hash, segredo TOTP, email nem nome em claro');
-SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true);
+SELECT set_config('app.actor_type', current_setting('ptm.prev_actor'), true), set_config('app.impersonator_id', current_setting('ptm.prev_imp'), true), set_config('app.actor_id', current_setting('ptm.prev_aid'), true), set_config('app.session_id', current_setting('ptm.prev_sid'), true);
 RESET ROLE;
 
 ROLLBACK;

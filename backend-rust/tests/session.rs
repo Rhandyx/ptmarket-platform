@@ -5,6 +5,8 @@
 //! cliente como ator. Cada teste usa um prefixo Redis próprio e apaga-o no fim. Leituras de
 //! `audit.*` sem `query!` (o migrator não tem SELECT na caixa negra): SQL estático.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{sync::Arc, time::Duration};
 
 use axum::{
@@ -293,8 +295,8 @@ fn clears_tenant_cookie(r: &Reply) -> bool {
 
 /// Eventos da caixa negra de um pedido (no tenant `t`).
 async fn events(app: &PgPool, t: &Tenant, rid: Uuid) -> anyhow::Result<Vec<EvRow>> {
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    let reader = real_admin::real_admin(app).await?;
     let mut tx = begin_tenant_tx(app, t.tid(), &reader).await?;
     let rows: Vec<EvRow> = sqlx::query_as(
         "SELECT action, outcome::text, reason, actor_type, actor_id

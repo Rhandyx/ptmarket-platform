@@ -5,6 +5,8 @@
 //! do seed). Leituras de `audit.*` sem `query!` (schema selado): eventos de tenant pela app; os da
 //! plataforma (ator `admin`) pelos alertas `audit.superadmin_action`, lidos como `ptmarket_worker`.
 
+#[path = "support/real_admin.rs"]
+mod real_admin;
 use std::{
     io::Write,
     net::{IpAddr, SocketAddr},
@@ -24,7 +26,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use deadpool_redis::{Runtime, redis};
 use http_body_util::BodyExt;
 use ptmarket_api::{
-    audit::{ActorType, AuditCtx},
     http::{api, audit_layer::AuditLayerState, client_ip::TrustedProxies},
     identity::{
         AccountKey, CaptchaVerifier, Login, Password, Sessions, Totp,
@@ -432,8 +433,8 @@ async fn user_secrets(
 
 /// Eventos do tenant como JSON (linha inteira, para procurar segredos).
 async fn tenant_events(app: &PgPool, t: &Tenant) -> anyhow::Result<Vec<Value>> {
-    // 0038: a auditoria é fail-closed por loja; ler como admin sem impersonação.
-    let reader = AuditCtx::for_tests(ActorType::Admin, Some(Uuid::now_v7()), None, None);
+    // 0038/0041: a auditoria é fail-closed por loja; ler como admin real (super_admin + sessão MFA).
+    let reader = real_admin::real_admin(app).await?;
     let mut tx = begin_tenant_tx(app, TenantId::for_tests(t.id), &reader).await?;
     let rows: Vec<(Value,)> =
         sqlx::query_as("SELECT to_jsonb(e) FROM audit.audit_events e ORDER BY chain_seq")

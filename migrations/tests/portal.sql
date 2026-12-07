@@ -80,10 +80,41 @@ INSERT INTO sponsor_entities (id, kind, country_code, name, slug, channel_tenant
     ('00000000-0000-7000-8000-0000000020ea', 'association', 'PT', 'Associação W', 'portal-assoc-w',
      '00000000-0000-7000-8000-00000000200a');
 
+-- Super-admin real (0041): app_is_platform_admin() confirma na BD um super_admin ativo com TOTP e uma sessão da
+-- plataforma com MFA (porta da 0026). O ator 'admin' leva app.actor_id e app.session_id destes registos.
+-- users, user_roles e sessions têm FORCE RLS: o migrator (dono) semeia com o FORCE desligado.
+ALTER TABLE public.users NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions NO FORCE ROW LEVEL SECURITY;
+INSERT INTO public.users (id, email, full_name, totp_secret_enc, totp_enabled) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'g1-admin@ptm41.test', 'G1 admin', 'v1:g1', true);
+INSERT INTO public.user_roles (user_id, role, tenant_id, store_id, sponsor_entity_id) VALUES
+    ('00000000-0000-7000-8000-0000004100a1', 'super_admin', NULL, NULL, NULL);
+INSERT INTO public.sessions (id, subject_type, subject_id, token_hash, tenant_id, mfa_verified_at, expires_at) VALUES
+    ('00000000-0000-7000-8000-0000004100b1', 'user', '00000000-0000-7000-8000-0000004100a1', sha256('g1-admin'::bytea),
+     NULL, now(), now() + interval '8 hours');
+ALTER TABLE public.users FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.user_roles FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions FORCE ROW LEVEL SECURITY;
+
+-- Liga (true) ou desliga (false) o ator e a sessão do super-admin real; desligar só limpa se forem os dele.
+CREATE FUNCTION pg_temp.real_admin(p_on boolean)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_on THEN
+        PERFORM set_config('app.actor_id', '00000000-0000-7000-8000-0000004100a1', true);
+        PERFORM set_config('app.session_id', '00000000-0000-7000-8000-0000004100b1', true);
+    ELSIF current_setting('app.actor_id', true) = '00000000-0000-7000-8000-0000004100a1' THEN
+        PERFORM set_config('app.actor_id', '', true);
+        PERFORM set_config('app.session_id', '', true);
+    END IF;
+END
+$$;
+
 SET ROLE ptmarket_app;
 -- Seed de várias lojas de seguida: ator admin (âmbito por loja da 0035); as leituras (secção 1 em diante) voltam a
 -- 'system', sem app.store_id: a leitura pública passa só pelas policies/views do portal.
-SELECT set_config('app.actor_type', 'admin', true);
+SELECT set_config('app.actor_type', 'admin', true), pg_temp.real_admin(true);
 
 -- ---------------------------------------------------------------------------
 -- Dados, criados pela própria app com o contexto de cada tenant.
@@ -314,7 +345,7 @@ RESET app.portal_national;
 SELECT pg_temp.expect_count('SELECT count(*) FROM portal_stores', 0, 'portal sem flag: portal_stores vazia');
 -- Ler stores diretamente é backoffice: desde a 0035 só a loja do contexto ou o ator admin (aqui: admin, que continua
 -- limitado ao tenant P; sem âmbito, 'system' leria 0 — provado em store_scope_rls.sql).
-SELECT set_config('app.actor_type', 'admin', true);
+SELECT set_config('app.actor_type', 'admin', true), pg_temp.real_admin(true);
 SELECT pg_temp.expect_count('SELECT count(*) FROM stores', 4, 'portal sem flag: as 4 lojas do tenant P');
 SELECT set_config('app.actor_type', 'system', true);
 SET app.portal_national = 'true';
